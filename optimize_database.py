@@ -5,26 +5,52 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
-DB_PATH = Path(os.environ.get("ADFALL_DB_PATH", ROOT / "arbetsdomstolen.db"))
+DB_PATH = Path(os.environ.get("ADFALL_DB_PATH", ROOT / "arbetsdomstolen.db")).expanduser()
 
 
-def main() -> None:
-    if not DB_PATH.exists():
-        raise SystemExit(f"Database not found: {DB_PATH}")
+def validate_schema(conn: sqlite3.Connection) -> None:
+    """Check the columns used by the server before making any changes."""
+    for query in (
+        "SELECT id, malnummer, datum, titel, url, sammanfattning, parter, lagrum, "
+        "rattsfragor, domslut, refererad, anonymiserad, fulltext FROM domar",
+        "SELECT sfs, title, url, fulltext, source_name, source_ref FROM laws",
+        "SELECT doc_id, doc_type, title, url, fulltext, source_name, source_ref FROM forarbeten",
+        "SELECT sfs, doc_id, ref_label, ref_url FROM law_forarbeten",
+    ):
+        if conn.execute(query + " LIMIT 1").fetchone() is None:
+            raise ValueError(f"Empty table: {query.split()[-1]}")
+    if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+        raise ValueError("Database failed SQLite quick_check")
 
-    with sqlite3.connect(DB_PATH) as conn:
+
+def verify_indexes(conn: sqlite3.Connection) -> None:
+    """rank=1 compares each external-content index to the actual text."""
+    for table in ("domar_fts", "laws_fts", "forarbeten_fts"):
+        conn.execute(f"INSERT INTO {table}({table}, rank) VALUES('integrity-check', 1)")
+
+
+def optimize_database(path: Path) -> None:
+    """Commit only after the new indexes pass verification."""
+    uri = path.absolute().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True)) as conn, conn:
+        validate_schema(conn)
         conn.executescript(
             """
+            BEGIN IMMEDIATE;
             DROP TABLE IF EXISTS domar_fts;
             DROP TABLE IF EXISTS laws_fts;
             DROP TABLE IF EXISTS forarbeten_fts;
 
             CREATE INDEX IF NOT EXISTS idx_domar_datum_malnummer
                 ON domar(datum DESC, malnummer DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_domar_malnummer_nocase
+                ON domar(malnummer COLLATE NOCASE);
 
             CREATE INDEX IF NOT EXISTS idx_domar_refererad_datum
                 ON domar(refererad, datum DESC, malnummer DESC);
@@ -46,7 +72,7 @@ def main() -> None:
                 fulltext,
                 content='domar',
                 content_rowid='id',
-                detail=none,
+                detail=full,
                 tokenize='unicode61 remove_diacritics 2'
             );
 
@@ -79,7 +105,13 @@ def main() -> None:
             PRAGMA optimize;
             """
         )
+        verify_indexes(conn)
 
+
+def main() -> None:
+    if not DB_PATH.is_file():
+        raise SystemExit(f"Database not found: {DB_PATH}")
+    optimize_database(DB_PATH)
     print(f"Optimized {DB_PATH}")
 
 

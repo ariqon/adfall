@@ -4,4 +4,7 @@
 !pyproject.toml
 !uv.lock
 !mcp_server.py
+!case_text.py
+!prepare_database.py
+!optimize_database.py
 !arbetsdomstolen.db.xz

@@ -14,41 +14,45 @@ bedömning.
 
 ## Snabbstart
 
-Installera beroenden:
+**Version 0.2.0 är ett historiskt arkiv.** Den medföljande databasens senaste
+avgörande är från 2025-12-30. Lagarna är ögonblicksbilder med kringmaterial.
+Kontrollera alltid original och aktuell lydelse. Saknad träff utesluter inte praxis.
+
+Kör följande i en ny kopia med uv, Python 3.12 och SQLite med FTS5.
 
 ```bash
-uv sync
+git clone --depth 1 https://github.com/ariqon/adfall.git
+cd adfall
+uv sync --frozen --python 3.12
+uv run --frozen python prepare_database.py
+uv run --frozen python -m unittest -v
+uv run --frozen python mcp_server.py
 ```
 
-Kör MCP-servern lokalt via stdio:
+Förberedelsen packar upp den medföljande databasen, skapar sökindex, verifierar
+innehållet och publicerar filen atomiskt. En befintlig fil lämnas orörd.
+Ange ADFALL_DB_PATH för egen databas. Kör bara förberedelsen vid den sökvägen om
+du vill installera arkivet där. För äldre databaser, säkerhetskopiera först och
+kör `uv run --frozen python optimize_database.py` för positionsindex.
+Testerna för datainnehåll använder den medföljande versionen som facit.
 
-```bash
-uv run python mcp_server.py
-```
-
-Använd en annan databasfil:
-
-```bash
-ADFALL_DB_PATH=/path/to/arbetsdomstolen.db uv run python mcp_server.py
-```
-
-Exempel på MCP-klientkonfiguration:
+För stdio, byt ut /absolut/sökväg/adfall mot din faktiska katalog.
 
 ```json
 {
   "mcpServers": {
     "adfall": {
       "command": "uv",
-      "args": [
-        "--directory",
-        "/Users/jsundlo/Projects/adfall",
-        "run",
-        "python",
-        "mcp_server.py"
-      ]
+      "args": ["--directory", "/absolut/sökväg/adfall", "run", "--frozen", "python", "mcp_server.py"]
     }
   }
 }
+```
+
+För lokal Streamable HTTP, kör följande och anslut till http://127.0.0.1:8000/mcp.
+
+```bash
+HOST=127.0.0.1 ADFALL_TRANSPORT=streamable-http uv run --frozen python mcp_server.py
 ```
 
 ## Vad ingår?
@@ -109,9 +113,30 @@ faktiska omständigheter och avslutas med:
 | Dom | Relevans i caset | Princip |
 ```
 
-Domverktygen returnerar även ett `answer_table`-fält per dom med `dom`,
-`relevans_i_caset` och `princip_underlag`, så klientens modell får stöd nära
-källmaterialet.
+### Sökning och textåtkomst
+
+- `search_ad_cases(query="AD 2025 nr 53")`, `AD 2025:53` och `AD 53/25` ger bara
+  den exakta posten om den ryms inom frågans filter. Okänt nummer ger tom lista.
+- `get_ad_case(malnummer="AD 2024:103", section="domslut")` hämtar domslutet.
+  Välj `domskäl` för bedömningen. Verktyget avstår om det inte säkert kan
+  skilja avsnitten från exempelvis en tingsrättsbilaga. Använd då hela texten.
+- `get_ad_case(malnummer="AD 2024:103", include_fulltext=True, offset=0)` läser
+  första sidan. Fortsätt med samma parametrar och `offset=next_offset` så länge
+  `has_more` är sant. `fulltext_chars` är normalt 6 000 och högst 50 000 per anrop.
+  Texten innehåller inga tillagda avklippningsmarkörer. Kontrollera alltid
+  `error` innan du använder en sida. Nollbaserade positioner räknas i Unicode-
+  tecken inom valt avsnitt. `section_start` anger dess första tecken i originaltexten.
+  `total_chars` avser det valda avsnittet. `get_law` stöder också `offset`.
+- `find_cases_by_law(law_reference="LAS", limit=50, offset=0)` söker i registrerade
+  lagrum. Offset räknar här poster. LAS och 1982:80 ger samma träffar.
+  Sök även i fritext eftersom många poster saknar lagrum.
+- `text_status` anger fulltext, summary eller metadata. `date_warning` anger kända
+  osäkra datum. Hämta exakta uppgifter och `answer_table` via `get_ad_case`.
+  I 0.2.0 är listträffarnas titel och utdrag kortare. Listträffar har inte längre
+  answer_table. Lokala filvägar visas inte längre i verktygssvaren.
+- I den medföljande databasen har 553 poster fulltext. Av dem har 473 både
+  domskäl och domslut som kan avgränsas automatiskt. För beslut och övriga
+  oklara fall går fulltexten att läsa i sin helhet.
 
 ## Railway-deploy
 
@@ -123,8 +148,11 @@ railway up
 railway domain
 ```
 
-Railway använder `Dockerfile` och `railway.toml`. Health check ligger på
-`/health`.
+Railway använder `Dockerfile` och `railway.toml`. Railways kontroll sker via
+`/ready` som verifierar schema och provsökning i tre index. HTTP 503 betyder att
+tjänsten inte är redo. `/health` visar bara att processen lever. Båda är publika.
+`database_stats` visar version, indexläge och faktiskt datumintervall. En grön
+kontroll innebär inte att materialet är aktuellt.
 
 Deployen behöver inte `pdfs/` eller den okomprimerade databasen. Docker-bygget
 packar upp `arbetsdomstolen.db.xz` till `/app/arbetsdomstolen.db`.
@@ -134,6 +162,10 @@ Remote MCP-URL:
 ```text
 https://DIN-RAILWAY-DOMAIN/mcp
 ```
+
+Ange `ADFALL_ALLOWED_HOSTS` med nya värdnamn vid domänbyte och
+`ADFALL_ALLOWED_ORIGINS` för betrodda ursprung om klienten skickar Origin.
+Flera värden separeras med kommatecken. Behåll befintliga namn vid migrering.
 
 Som standard startar servern även utan API-nyckel, vilket gör `/mcp` publik. För
 privat endpoint, sätt `ADFALL_API_KEY` i Railway:
@@ -156,8 +188,7 @@ För lugnare Railway-loggar dämpas MCP-bibliotekets interna info-loggar till
 Bygg om och komprimera databasen:
 
 ```bash
-uv run python optimize_database.py
-sqlite3 arbetsdomstolen.db "VACUUM;"
+uv run --frozen python optimize_database.py
 xz -kf -9 arbetsdomstolen.db
 ```
 
@@ -211,7 +242,12 @@ Följande är lokala eller genererade artefakter och ska inte commitas:
 
 ## Kända avvikelser
 
-- `AD 2013 nr 1` saknar PDF-länk på källsidan.
+- Ingen automatisk hämtning av nya domar. Uppgifter från 2026 saknas.
+- Datum för 2011 till 2014 är schabloner. Även AD 2019 nr 43 har avvikande datum.
+- Referatflaggor behöver stämmas av, exempelvis AD 2025 nr 55.
+- Lagtexter och förarbeten är historiska urval. Förarbeten kan innehålla XML.
+
+- `AD 2013 nr 1` är felmärkt som refererad i arkivet.
 - `AD 2019 nr 53` har PDF men fulltext kunde inte extraheras automatiskt.
 
 ## Licens
