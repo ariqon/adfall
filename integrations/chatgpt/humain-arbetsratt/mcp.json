@@ -1,0 +1,25 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "adfall": {
+      "type": "streamable-http",
+      "url": "https://mcp.humainacademy.se/adfall/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "client": {
+              "mode": "cimd"
+            },
+            "authorizationUrl": "https://mcp.humainacademy.se/api/auth/oauth2/authorize",
+            "tokenUrl": "https://mcp.humainacademy.se/api/auth/oauth2/token",
+            "baseScopes": [
+              "adfall"
+            ],
+            "defaultScopes": []
+          }
+        }
+      }
+    }
+  }
+}

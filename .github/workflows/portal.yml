@@ -1,0 +1,27 @@
+name: humAIn plugin checks
+on:
+  push:
+    paths:
+      - "integrations/**"
+      - ".github/workflows/portal.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 integrations/check_portal.py
+  public-portal:
+    needs: packages
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[check-portal]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 integrations/check_portal.py --online --wait 690

@@ -1,0 +1,18 @@
+{
+  "name": "humain-arbetsratt",
+  "version": "0.1.0",
+  "description": "humAIn Arbetsrätt söker i ett historiskt urval av Arbetsdomstolens avgöranden, lagtexter och förarbeten. Kräver ett verifierat gratiskonto hos Humain Academy AB.",
+  "author": {
+    "name": "Humain Academy AB"
+  },
+  "homepage": "https://mcp.humainacademy.se/adfall",
+  "mcpServers": {
+    "adfall": {
+      "type": "http",
+      "url": "https://mcp.humainacademy.se/adfall/mcp",
+      "oauth": {
+        "scopes": "adfall"
+      }
+    }
+  }
+}
