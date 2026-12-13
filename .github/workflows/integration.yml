@@ -1,0 +1,53 @@
+name: Adfall integration
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the release image with its locked dependencies
+        run: docker build -t adfall-test .
+      - name: Run integration tests inside the release image
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/test_server.py:/app/test_server.py:ro" \
+            adfall-test /app/.venv/bin/python -m unittest -v test_server
+      - name: Exercise the container entrypoint over HTTP
+        run: |
+          docker run --name adfall-ci -d -p 127.0.0.1:8000:8000 adfall-test
+          trap 'docker rm -f adfall-ci' EXIT
+          python3 check_deployment.py http://127.0.0.1:8000
+      - name: Verify the stdio transport
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/check_stdio.py:/app/check_stdio.py:ro" \
+            adfall-test /app/.venv/bin/python check_stdio.py
+
+  verify-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[verify-live]')
+    needs: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check the public release once its version is ready
+        run: python3 check_deployment.py https://adfall-mcp-production.up.railway.app --wait 300

@@ -44,7 +44,9 @@ ovan. Använd samma absoluta sökväg i klienten. Enbart omindexering med
 sökningar, sidindelning, innehåll, import, samtidig belastning och avbrott.
 Python 3.11 eller senare med SQLite FTS5 räcker. Kontrollerna kräver varken
 serverpaket, nätverksanslutning eller API-nycklar. GitHub Actions kör samma
-kommando vid push och pull request.
+kommando vid push och pull request. Ett separat jobb bygger den avsedda
+Docker-imagen och testar den lokalt via ASGI, HTTP och stdio. Inga
+produktionsuppgifter behövs för de testerna.
 
 ### Integration och lokal start
 
@@ -209,6 +211,14 @@ operation kan behöva avslutas innan arbetstråden är ledig igen.
 ## Railway-deploy
 
 Servern kan köras live med Streamable HTTP på `/mcp`.
+
+Efter driftsättning kan `python3 check_deployment.py https://DIN-RAILWAY-DOMAIN`
+kontrollera versionsnummer, alla nio verktyg, sidindelning och samtidiga
+anrop. Provet förutsätter publik åtkomst och det medföljande arkivet.
+För den publika Adfall-tjänsten kör GitHub Actions detta prov vid push
+till `main` endast om det senaste commitmeddelandet innehåller `[verify-live]`.
+Jobbet väntar upp till fem minuter på versionen i `pyproject.toml`.
+Det ändrar inga inställningar och startar ingen driftsättning.
 
 ```bash
 railway init
