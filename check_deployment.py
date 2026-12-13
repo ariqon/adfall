@@ -22,7 +22,9 @@ def check(base, wait):
                 ready = json.load(response)
             if ready["ok"] and ready["release"] == release:
                 break
-        except URLError:
+        except (URLError, ConnectionError, TimeoutError):
+            # Docker can bind the host port before Uvicorn starts listening.
+            # Only readiness is retried. A failed MCP request must fail the test.
             pass
         if time.monotonic() >= deadline:
             raise RuntimeError(f"Expected a healthy Adfall {release} at {base}")

@@ -30,7 +30,10 @@ jobs:
         run: |
           docker run --name adfall-ci -d -p 127.0.0.1:8000:8000 adfall-test
           trap 'docker rm -f adfall-ci' EXIT
-          python3 check_deployment.py http://127.0.0.1:8000
+          python3 check_deployment.py http://127.0.0.1:8000 || {
+            docker logs --tail 50 adfall-ci
+            exit 1
+          }
       - name: Verify the stdio transport
         run: |
           docker run --rm --network none \
