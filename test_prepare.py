@@ -26,17 +26,17 @@ class InstallationTests(unittest.TestCase):
     def test_installs_searchable_snapshot(self):
         with closing(sqlite3.connect(self.db)) as conn:
             self.assertEqual(conn.execute("PRAGMA quick_check").fetchone()[0], "ok")
-            self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM domar").fetchone()[0], 2594)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM domar").fetchone()[0], 2671)
             self.assertIsNotNone(conn.execute(
                 "SELECT rowid FROM domar_fts WHERE domar_fts MATCH 'uppsägning' LIMIT 1"
             ).fetchone())
 
-    def test_only_cases_get_positional_index(self):
+    def test_all_searchable_texts_have_positional_indexes(self):
         with closing(sqlite3.connect(self.db)) as conn:
             schema = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE name LIKE '%_fts'"))
             self.assertIn("detail=full", schema["domar_fts"])
-            self.assertIn("detail=none", schema["laws_fts"])
-            self.assertIn("detail=none", schema["forarbeten_fts"])
+            self.assertIn("detail=full", schema["laws_fts"])
+            self.assertIn("detail=full", schema["forarbeten_fts"])
 
     def test_existing_database_is_preserved_without_requiring_archive(self):
         existing = self.root / "original.db"
@@ -68,9 +68,13 @@ class InstallationTests(unittest.TestCase):
 
     def test_concurrent_install_does_not_replace_first_writer(self):
         archive = self.root / "race.xz"
-        archive.write_bytes(lzma.compress(b"staged"))
+        archive.write_bytes(lzma.compress(b""))
         target = self.root / "race.db"
-        with patch("prepare_database.optimize_database", side_effect=lambda _: target.write_bytes(b"first")):
+        def simulate_race(staged):
+            shutil.copyfile(self.db, staged)
+            target.write_bytes(b"first")
+
+        with patch("prepare_database.optimize_database", side_effect=simulate_race):
             with self.assertRaises(FileExistsError):
                 prepare_database(archive, target)
         self.assertEqual(target.read_bytes(), b"first")

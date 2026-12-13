@@ -17,7 +17,7 @@ import mcp_server as server
 class SearchTests(unittest.TestCase):
     def test_every_stored_citation_ranks_first_and_resolves(self):
         names = server._rows("SELECT malnummer FROM domar")
-        self.assertGreaterEqual(len(names), 2594)
+        self.assertEqual(len(names), 2671)
         for row in names:
             name = row["malnummer"]
             with self.subTest(name=name):
@@ -69,8 +69,15 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(server.find_cases_by_law(alias), server.find_cases_by_law(sfs))
             self.assertEqual(server.get_law(alias, False)["sfs"], sfs)
         hits = server.find_cases_by_law("LAS", 50) + server.find_cases_by_law("SFS 1982:80", 50, 50)
-        self.assertEqual(len({h["malnummer"] for h in hits}), 54)
-        self.assertTrue(all("1982:80" in h["lagrum"] for h in hits))
+        ids = {h["malnummer"] for h in hits}
+        explicit = {r["malnummer"] for r in server._rows(
+            "SELECT malnummer FROM domar WHERE lagrum LIKE '%1982:80%'"
+        )}
+        self.assertEqual(len(explicit), 64)
+        self.assertTrue(explicit.issubset(ids))
+        self.assertEqual(len(hits), len(ids))
+        self.assertTrue(any("anställningsskyddslagen" in h["lagrum"].lower()
+                            and "1982:80" not in h["lagrum"] for h in hits))
         self.assertEqual(server.find_cases_by_law(""), [])
         late = next(h for h in hits if h["malnummer"] == "AD 2018 nr 30")
         self.assertEqual(late["lagrum"], server.get_ad_case("AD 2018 nr 30")["lagrum"])
@@ -137,7 +144,7 @@ class HTTPTests(unittest.TestCase):
         ready = self.client.get("/ready")
         self.assertEqual(ready.status_code, 200)
         self.assertEqual(ready.json()["release"], server.RELEASE)
-        self.assertEqual(ready.json()["latest_case_date"], "2025-12-30")
+        self.assertEqual(ready.json()["latest_case_date"], "2026-12-04")
 
     def test_unavailable_database(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -166,7 +173,7 @@ class HTTPTests(unittest.TestCase):
     def test_initialize_and_schema(self):
         intro = self.rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
                                         "clientInfo": {"name": "tests", "version": "1"}})
-        self.assertIn("2025-12-30", intro["instructions"])
+        self.assertIn("2026-12-04", intro["instructions"])
         schema = {t["name"]: t["inputSchema"] for t in self.rpc("tools/list", {})["tools"]}
         self.assertEqual(len(schema), 8)
         self.assertIn("section", schema["get_ad_case"]["properties"])

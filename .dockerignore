@@ -8,3 +8,5 @@
 !prepare_database.py
 !optimize_database.py
 !arbetsdomstolen.db.xz
+!snapshot_2026.py
+!ad_2026.json.xz

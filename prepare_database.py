@@ -8,9 +8,11 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
-from optimize_database import DB_PATH, ROOT, optimize_database
+from optimize_database import DB_PATH, ROOT, optimize_database, verify_indexes
+from snapshot_2026 import add_cases
 
 ARCHIVE = ROOT / "arbetsdomstolen.db.xz"
 
@@ -28,7 +30,17 @@ def prepare_database(archive: Path, destination: Path) -> bool:
         staged = Path(tmp) / "snapshot.db"
         with lzma.open(archive, "rb") as source, staged.open("xb") as target:
             shutil.copyfileobj(source, target)
+        if archive.resolve() == ARCHIVE.resolve():
+            add_cases(staged)
         optimize_database(staged)
+        # Reclaim pages only on the unpublished copy. VACUUM may change
+        # implicit rowids, so compare every FTS index with its source again.
+        with closing(sqlite3.connect(staged)) as conn:
+            conn.execute("PRAGMA page_size=8192")
+            conn.execute("VACUUM")
+            verify_indexes(conn)
+            if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise ValueError("Invalid compacted snapshot")
         os.link(staged, destination)
     return True
 

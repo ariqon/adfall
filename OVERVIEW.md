@@ -24,8 +24,9 @@ Bygga en lokal databas med AD-domar och komplettera med centrala lagar samt rele
 ## Omfattning
 
 ### AD-domar
-- Intervall i DB: 1993-2025
-- Totalt i `domar`: 2594
+- Arkivet täcker 1993 till 4 december 2026.
+- Totalt 2 671 poster, varav 594 i fulltext.
+- 77 poster från 2026, varav 41 i fulltext.
 
 ### Lagar (SFS)
 - 1976:580

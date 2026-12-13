@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -32,6 +33,29 @@ def verify_indexes(conn: sqlite3.Connection) -> None:
     """rank=1 compares each external-content index to the actual text."""
     for table in ("domar_fts", "laws_fts", "forarbeten_fts"):
         conn.execute(f"INSERT INTO {table}({table}, rank) VALUES('integrity-check', 1)")
+
+
+def _index_law_references(conn: sqlite3.Connection) -> None:
+    """Index explicit references from lagrum only. Preserve the source wording."""
+    names = {
+        "1982:80": r"anställningsskyddslagen|lagen om anställningsskydd",
+        "1976:580": r"medbestämmandelagen|lagen om medbestämmande i arbetslivet",
+        "1974:371": r"arbetstvistlagen|lagen om rättegången i arbetstvister",
+        "1994:260": r"lagen om offentlig anställning",
+        "1977:480": r"semesterlagen",
+        "1982:673": r"arbetstidslagen",
+        "1977:1160": r"arbetsmiljölagen",
+    }
+    conn.execute("DROP TABLE IF EXISTS domar_sfs")
+    conn.execute("""CREATE TABLE domar_sfs (
+        sfs TEXT NOT NULL, case_id INTEGER NOT NULL,
+        PRIMARY KEY (sfs, case_id)
+    ) WITHOUT ROWID""")
+    for case_id, wording in conn.execute("SELECT id, lagrum FROM domar WHERE lagrum IS NOT NULL"):
+        text = " ".join(wording.lower().split())
+        refs = {f"{y}:{n}" for y, n in re.findall(r"\b(\d{4})\s*:\s*(\d+)\b", text)}
+        refs.update(sfs for sfs, pattern in names.items() if re.search(rf"\b(?:{pattern})\b", text))
+        conn.executemany("INSERT INTO domar_sfs VALUES(?, ?)", [(ref, case_id) for ref in sorted(refs)])
 
 
 def optimize_database(path: Path) -> None:
@@ -82,7 +106,7 @@ def optimize_database(path: Path) -> None:
                 fulltext,
                 content='laws',
                 content_rowid='rowid',
-                detail=none,
+                detail=full,
                 tokenize='unicode61 remove_diacritics 2'
             );
 
@@ -93,7 +117,7 @@ def optimize_database(path: Path) -> None:
                 fulltext,
                 content='forarbeten',
                 content_rowid='rowid',
-                detail=none,
+                detail=full,
                 tokenize='unicode61 remove_diacritics 2'
             );
 
@@ -101,10 +125,15 @@ def optimize_database(path: Path) -> None:
             INSERT INTO laws_fts(laws_fts) VALUES('rebuild');
             INSERT INTO forarbeten_fts(forarbeten_fts) VALUES('rebuild');
 
+            INSERT INTO domar_fts(domar_fts) VALUES('optimize');
+            INSERT INTO laws_fts(laws_fts) VALUES('optimize');
+            INSERT INTO forarbeten_fts(forarbeten_fts) VALUES('optimize');
+
             ANALYZE;
             PRAGMA optimize;
             """
         )
+        _index_law_references(conn)
         verify_indexes(conn)
 
 

@@ -46,9 +46,9 @@ except ImportError:  # pragma: no cover - provided by the MCP runtime dependency
 ROOT = Path(__file__).resolve().parent
 DEFAULT_DB_PATH = ROOT / "arbetsdomstolen.db"
 SERVER_NAME = "adfall"
-RELEASE = "0.2.0"
+RELEASE = "0.3.0"
 ARCHIVE_NOTICE = (
-    "Historiskt urval. Den medföljande databasen slutar 2025-12-30. "
+    "Historiskt urval. Medföljande AD-arkiv till 2026-12-04. 41 av 77 poster för 2026 har fulltext. "
     "Kontrollera original, datum och gällande lagtext. Utebliven träff utesluter inte praxis."
 )
 LAW_ALIASES = {
@@ -343,7 +343,7 @@ def _table_exists(name: str) -> bool:
 
 
 def _fts_query(query: str) -> str:
-    tokens = re.findall(r"[\wÅÄÖåäö]+", query, flags=re.UNICODE)
+    tokens = re.findall(r"[^\W_]+", query, flags=re.UNICODE)
     return " ".join(f'"{token}"*' if len(token) >= 3 else f'"{token}"' for token in tokens)
 
 
@@ -351,7 +351,7 @@ def _snippet(text: str | None, query: str | None, chars: int = 600) -> str | Non
     if not text:
         return None
 
-    clean = re.sub(r"\s+", " ", text).strip()
+    clean = " ".join(text.split())
     if not clean:
         return None
 
@@ -392,6 +392,8 @@ def _text_status(row: dict[str, Any]) -> str:
 
 
 def _date_warning(row: dict[str, Any]) -> dict[str, str]:
+    if row["malnummer"] == "AD 2026 nr 19":
+        return {"date_warning": "Datum enligt originalet 2026-03-11. AD:s webbsida angav 2025-03-11."}
     date = row.get("datum") or ""
     if (date[:4] in {"2011", "2012", "2013", "2014"} and date.endswith("-01-01")) or row["malnummer"] == "AD 2019 nr 43":
         return {"date_warning": "Osäkert datum i arkivet. Kontrollera originalet."}
@@ -445,7 +447,8 @@ def _case_by_malnummer(malnummer: str) -> dict[str, Any] | None:
 
 def _law_reference(value: str) -> str:
     value = value.strip()
-    return LAW_ALIASES.get(value.casefold(), re.sub(r"^SFS\s+", "", value, flags=re.I))
+    reference = LAW_ALIASES.get(value.casefold(), re.sub(r"^SFS\s+", "", value, flags=re.I))
+    return re.sub(r"^(\d{4})\s*:\s*(\d+)$", r"\1:\2", reference)
 
 
 @_register_tool
@@ -483,14 +486,15 @@ def search_ad_cases(
     anonymiserad: bool | None = None,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
-    """Search the historical AD archive (bundled through 2025-12-30). An exact AD
+    """Search the historical AD archive (bundled through 2026-12-04). An exact AD
     citation only returns that case. No hits does not mean no case exists.
     Use get_ad_case for evidence and database_stats for coverage.
     """
+    if year_from is not None and year_to is not None and year_from > year_to:
+        return []
     query_text = query.strip()
     citation = _citation(query_text)
-    source = "domar d"
-    passage = "NULL"
+    fts = None
     order = "d.datum DESC, CAST(substr(d.malnummer, 12) AS INTEGER) DESC"
     clauses: list[str] = []
     params: list[Any] = []
@@ -498,15 +502,13 @@ def search_ad_cases(
         clauses.append("d.malnummer = ?")
         params.append(citation)
     elif query_text:
-        fts = _fts_query(query_text)
-        if not fts:
+        tokens = _fts_query(query_text)
+        if not tokens:
             return []
         if _table_exists("domar_fts"):
-            source = "domar_fts JOIN domar d ON d.id = domar_fts.rowid"
+            fts = tokens
             clauses.append("domar_fts MATCH ?")
             params.append(fts)
-            order = "bm25(domar_fts), " + order
-            passage = "snippet(domar_fts, -1, '', '', '…', 36)"
         else:
             columns = ("malnummer", "titel", "sammanfattning", "parter",
                        "lagrum", "rattsfragor", "domslut", "fulltext")
@@ -527,10 +529,35 @@ def search_ad_cases(
             params.append(int(value))
 
     where = "WHERE " + " AND ".join(clauses) if clauses else ""
-    rows = _rows(
-        f"SELECT d.*, {passage} AS passage FROM {source} {where} ORDER BY {order} LIMIT ?",
-        (*params, _limit(limit)),
-    )
+    if fts:
+        # Rank filtered IDs first. Computing snippets while sorting re-tokenizes
+        # many long judgments that never make the page. CROSS JOIN keeps the
+        # second MATCH outside the hits loop, avoiding one prefix scan per hit.
+        rows = _rows(
+            f"""
+            WITH hits AS (
+                SELECT d.id, bm25(domar_fts) AS score
+                FROM domar_fts JOIN domar d ON d.id = domar_fts.rowid
+                {where} ORDER BY score, {order} LIMIT ?
+            )
+            SELECT d.malnummer, d.datum, d.titel, d.refererad, d.anonymiserad,
+                   d.lagrum, d.rattsfragor, d.url, d.sammanfattning,
+                   d.fulltext <> '' AS fulltext,
+                   coalesce(nullif(snippet(domar_fts, -1, '', '', '…', 36), ''),
+                            nullif(d.sammanfattning, ''), d.fulltext) AS passage
+            FROM domar_fts
+            CROSS JOIN hits ON hits.id = domar_fts.rowid
+            CROSS JOIN domar d ON d.id = hits.id
+            WHERE domar_fts MATCH ?
+            ORDER BY hits.score, {order}
+            """,
+            (*params, _limit(limit), fts),
+        )
+    else:
+        rows = _rows(
+            f"SELECT d.* FROM domar d {where} ORDER BY {order} LIMIT ?",
+            (*params, _limit(limit)),
+        )
     return [_case_summary(row, None if citation else query_text) for row in rows]
 
 
@@ -542,7 +569,8 @@ def get_ad_case(
     offset: int = 0,
     section: str = "fulltext",
 ) -> dict[str, Any]:
-    """Fetch AD 2025 nr 53, AD 2025:53 or AD 53/25. Historical archive through 2025.
+    """Fetch AD 2025 nr 53, AD 2025:53 or AD 53/25. Historical archive through 2026-12-04.
+    For 2026 decisions the same parameters return the original reasons and disposition headings.
     For the ruling set section='domslut', for reasons use 'domskäl'.
     For the whole document use include_fulltext=True and section='fulltext'.
     Repeat with next_offset as offset in the same section until has_more=False.
@@ -555,12 +583,16 @@ def get_ad_case(
     result = {
         key: value for key, value in row.items()
         if key not in {"fulltext", "refererad", "anonymiserad", "pdf_path", "created_at"}
+        and not (value is None and key in {"document_type", "docket", "source_date",
+                                          "source_pages", "source_pdf_sha256", "redacted_emails"})
     }
     result.update(
         refererad=bool(row.get("refererad")), anonymiserad=bool(row.get("anonymiserad")),
         has_fulltext=bool(row.get("fulltext")), text_status=_text_status(row),
         answer_table=_case_answer_table(row), notice=ARCHIVE_NOTICE, **_date_warning(row),
     )
+    if row.get("redacted_emails"):
+        result["text_note"] = "Externa e-postadresser är maskerade. Se originalet via source_ref."
     if include_fulltext or offset or section != "fulltext":
         result.update(read_case_text(row.get("fulltext"), section, offset, fulltext_chars))
     return result
@@ -570,12 +602,24 @@ def get_ad_case(
 def find_cases_by_law(
     law_reference: str, limit: int = 10, offset: int = 0
 ) -> list[dict[str, Any]]:
-    """Match recorded lagrum only, e.g. LAS or 1982:80. Incomplete historical metadata.
+    """Match recorded lagrum by SFS or indexed statute name, e.g. LAS or 1982:80.
+    Incomplete historical metadata.
     For mentions outside this field use search_ad_cases. Offset counts results.
     """
     reference = _law_reference(law_reference)
     if not reference or offset < 0:
         return []
+    if re.fullmatch(r"\d{4}:\d+", reference) and _table_exists("domar_sfs"):
+        rows = _rows(
+            """
+            SELECT d.* FROM domar_sfs s JOIN domar d ON d.id = s.case_id
+            WHERE s.sfs = ?
+            ORDER BY d.datum DESC, CAST(substr(d.malnummer, 12) AS INTEGER) DESC
+            LIMIT ? OFFSET ?
+            """,
+            (reference, _limit(limit), offset),
+        )
+        return [_case_summary(row) for row in rows]
     rows = _rows(
         """
         SELECT * FROM domar
@@ -732,17 +776,23 @@ def search_forarbeten(
                 params.append(doc_type.strip())
 
             sql = f"""
+                WITH hits AS (
+                    SELECT f.rowid AS id, bm25(forarbeten_fts) AS score
+                    FROM forarbeten_fts
+                    JOIN forarbeten f ON f.rowid = forarbeten_fts.rowid
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY score, f.doc_id LIMIT ?
+                )
                 SELECT f.doc_id, f.doc_type, f.title, f.url, f.source_name, f.source_ref,
                        snippet(forarbeten_fts, -1, '', '', '…', 45) AS passage,
                        substr(f.fulltext, 1, 500) AS fulltext
                 FROM forarbeten_fts
-                JOIN forarbeten f ON f.rowid = forarbeten_fts.rowid
-                WHERE {' AND '.join(clauses)}
-                ORDER BY bm25(forarbeten_fts), f.doc_id
-                LIMIT ?
+                CROSS JOIN hits ON hits.id = forarbeten_fts.rowid
+                CROSS JOIN forarbeten f ON f.rowid = hits.id
+                WHERE forarbeten_fts MATCH ?
+                ORDER BY hits.score, f.doc_id
             """
-            params.append(_limit(limit))
-            rows = _rows(sql, tuple(params))
+            rows = _rows(sql, (*params, _limit(limit), fts_query))
             return [
                 {
                     "doc_id": row["doc_id"],

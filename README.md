@@ -14,8 +14,10 @@ bedömning.
 
 ## Snabbstart
 
-**Version 0.2.0 är ett historiskt arkiv.** Den medföljande databasens senaste
-avgörande är från 2025-12-30. Lagarna är ögonblicksbilder med kringmaterial.
+**Version 0.3.0 innehåller AD-avgöranden till och med 4 december 2026.**
+Av de 77 posterna från 2026 har 41 fulltext. De andra 36 har uppgifter och
+källänk. Lagar och förarbeten är historiska ögonblicksbilder.
+
 Kontrollera alltid original och aktuell lydelse. Saknad träff utesluter inte praxis.
 
 Kör följande i en ny kopia med uv, Python 3.12 och SQLite med FTS5.
@@ -29,11 +31,20 @@ uv run --frozen python -m unittest -v
 uv run --frozen python mcp_server.py
 ```
 
-Förberedelsen packar upp den medföljande databasen, skapar sökindex, verifierar
-innehållet och publicerar filen atomiskt. En befintlig fil lämnas orörd.
-Ange ADFALL_DB_PATH för egen databas. Kör bara förberedelsen vid den sökvägen om
-du vill installera arkivet där. För äldre databaser, säkerhetskopiera först och
-kör `uv run --frozen python optimize_database.py` för positionsindex.
+Förberedelsen packar upp basen, kontrollerar 2026-tillägget, bygger index och
+verifierar innehållet innan den nya filen tas i bruk. En befintlig fil lämnas orörd.
+Använd en ny sökväg för att uppgradera en tidigare installation. Kör i samma
+terminal eller ange samma miljövariabel för din MCP-klient.
+
+~~~bash
+export ADFALL_DB_PATH="$PWD/adfall-0.3.0.sqlite"
+uv run --frozen python prepare_database.py
+uv run --frozen python -m unittest -v
+uv run --frozen python mcp_server.py
+~~~
+
+Enbart omindexering med `optimize_database.py` tillför inga nya avgöranden.
+
 Testerna för datainnehåll använder den medföljande versionen som facit.
 
 För stdio, byt ut /absolut/sökväg/adfall mot din faktiska katalog.
@@ -60,7 +71,8 @@ HOST=127.0.0.1 ADFALL_TRANSPORT=streamable-http uv run --frozen python mcp_serve
 | Del | Beskrivning |
 | --- | --- |
 | `mcp_server.py` | Read-only MCP-server med tools, resources och prompt. |
-| `arbetsdomstolen.db.xz` | Komprimerad SQLite-databas som används vid deploy. |
+| `arbetsdomstolen.db.xz` | Komprimerad bas från 1993 till 2025. |
+| `ad_2026.json.xz` | Komprimerade kompletteringar för 2026. `snapshot_2026.py` verifierar kontrollsumma och källor innan import. |
 | `arbetsdomstolen.db` | Lokal okomprimerad databas, git-ignorerad. |
 | `pdfs/` | Lokalt arbetsmaterial för import och textutvinning, git-ignorerat. |
 | Importskript | Skript för att bygga, komplettera och kontrollera datan. |
@@ -68,16 +80,25 @@ HOST=127.0.0.1 ADFALL_TRANSPORT=streamable-http uv run --frozen python mcp_serve
 
 ## Datainnehåll
 
-Nuvarande lokala databas innehåller:
+Den färdigbyggda databasen har följande innehåll.
 
 | Tabell | Innehåll | Antal |
 | --- | --- | ---: |
-| `domar` | AD-domar med metadata, sammanfattning, lagrum, rättsfrågor, domslut och fulltext där den finns | 2 594 |
+| `domar` | AD-domar med metadata, sammanfattning, lagrum, rättsfrågor, domslut och fulltext där den finns | 2 671 |
 | `laws` | Utvalda lagtexter kopplade till dommaterialet | 7 |
 | `forarbeten` | Förarbetsdokument från lagen.nu och riksdagen.se | 150 |
 | `law_forarbeten` | Kopplingar mellan lagar och förarbeten | - |
 
-Domdatabasen täcker år 1993-2025.
+Arkivet börjar 1993. Underlaget för 2026 är [Arbetsdomstolens publicerade
+avgöranden](https://arbetsdomstolen.se/sv/meddelade-domar/) hämtade den
+13 december 2026. De 41 PDF-filerna innehöll 36 domar och 5 beslut på totalt
+1 098 sidor. PDF-filerna ligger kvar hos domstolen. Fältet `source_ref`
+leder till PDF när den finns och annars till källsidan. `source_pdf_sha256`
+avser originalfilen. `docket` visar målnumret i enhetligt format.
+
+Fyra externa e-postadresser i nr 7, 33 och 61 är maskerade i den publika
+texten före indexering. `text_note` markerar ändringen. Texterna kan i övrigt
+innehålla personuppgifter. Kontrollera citat och sidnummer i originalet.
 
 ## MCP-yta
 
@@ -129,14 +150,17 @@ faktiska omständigheter och avslutas med:
   `total_chars` avser det valda avsnittet. `get_law` stöder också `offset`.
 - `find_cases_by_law(law_reference="LAS", limit=50, offset=0)` söker i registrerade
   lagrum. Offset räknar här poster. LAS och 1982:80 ger samma träffar.
-  Sök även i fritext eftersom många poster saknar lagrum.
+  Indexet tar hänsyn till mellanrum i SFS-nummer och sju uttryckliga lagnamn,
+  däribland anställningsskyddslagen och medbestämmandelagen. Sök även i fritext
+  eftersom många poster saknar lagrum.
 - `text_status` anger fulltext, summary eller metadata. `date_warning` anger kända
   osäkra datum. Hämta exakta uppgifter och `answer_table` via `get_ad_case`.
-  I 0.2.0 är listträffarnas titel och utdrag kortare. Listträffar har inte längre
-  answer_table. Lokala filvägar visas inte längre i verktygssvaren.
-- I den medföljande databasen har 553 poster fulltext. Av dem har 473 både
-  domskäl och domslut som kan avgränsas automatiskt. För beslut och övriga
-  oklara fall går fulltexten att läsa i sin helhet.
+- 594 poster har fulltext. I 514 av dem kan båda avsnitten avgränsas.
+  För de fem besluten från 2026 hämtar `domskäl` och `domslut` motsvarande
+  avsnitt med originalrubriker. Kontrollera `document_type` och `original_heading`.
+- Fritextsökning i avgöranden och förarbeten rangordnar filtrerade träffar
+  med BM25 innan den tar fram utdrag för den valda sidan. Sökindex för samtliga
+  tre samlingar lagrar ordpositioner. Indexen byggs under installationen.
 
 ## Railway-deploy
 
@@ -154,8 +178,9 @@ tjänsten inte är redo. `/health` visar bara att processen lever. Båda är pub
 `database_stats` visar version, indexläge och faktiskt datumintervall. En grön
 kontroll innebär inte att materialet är aktuellt.
 
-Deployen behöver inte `pdfs/` eller den okomprimerade databasen. Docker-bygget
-packar upp `arbetsdomstolen.db.xz` till `/app/arbetsdomstolen.db`.
+Docker bygger databasen separat och kopierar den verifierade filen till
+`/app/arbetsdomstolen.db`. Vid start används den redan installerade Python-miljön.
+Bygget kontrollerar både äldre och nya avgöranden innan leverans.
 
 Remote MCP-URL:
 
@@ -185,11 +210,12 @@ För lugnare Railway-loggar dämpas MCP-bibliotekets interna info-loggar till
 
 ## Underhåll
 
-Bygg om och komprimera databasen:
+Bygg om sökindex för en befintlig databas efter säkerhetskopiering.
+Behåll basarkivet för 1993 till 2025 separat. Att skriva över det med en färdig
+0.3.0-databas skulle ge en dubbelimport av 2026.
 
 ```bash
 uv run --frozen python optimize_database.py
-xz -kf -9 arbetsdomstolen.db
 ```
 
 Importera äldre AD-domar från lagen.nu:
@@ -224,8 +250,7 @@ python3 backfill_forarbeten_from_riksdagen.py
 
 ## GitHub och artefakter
 
-Repo:t spårar källkod, konfiguration, låsfil, licens och den komprimerade
-databasen `arbetsdomstolen.db.xz`.
+Repot spårar källkod, konfiguration, låsfil, licens, basarkiv och 2026-tillägg.
 
 Följande är lokala eller genererade artefakter och ska inte commitas:
 
@@ -242,7 +267,9 @@ Följande är lokala eller genererade artefakter och ska inte commitas:
 
 ## Kända avvikelser
 
-- Ingen automatisk hämtning av nya domar. Uppgifter från 2026 saknas.
+- Ingen automatisk hämtning av nya avgöranden.
+- AD 2026 nr 19 har datumet 2026-03-11 i PDF-filen. Webbdatumet 2025-03-11
+  finns kvar i `source_date`. Tjänsten visar en varning och använder PDF-datumet.
 - Datum för 2011 till 2014 är schabloner. Även AD 2019 nr 43 har avvikande datum.
 - Referatflaggor behöver stämmas av, exempelvis AD 2025 nr 55.
 - Lagtexter och förarbeten är historiska urval. Förarbeten kan innehålla XML.
