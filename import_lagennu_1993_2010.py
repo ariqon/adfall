@@ -9,12 +9,10 @@ from dataclasses import dataclass
 from typing import Iterable, Optional
 
 import requests
-import urllib3
 from bs4 import BeautifulSoup
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+from maintenance import maintenance_copy
 
-DB_PATH = "arbetsdomstolen.db"
 BASE_YEAR_URL = "https://lagen.nu/dataset/dv?ad={year}"
 USER_AGENT = "Mozilla/5.0 (compatible; adfall-import/1.0)"
 TIMEOUT = 40
@@ -43,7 +41,7 @@ def fetch(url: str) -> requests.Response:
     last_exc = None
     for attempt in range(1, RETRIES + 1):
         try:
-            resp = session.get(url, timeout=TIMEOUT, verify=False)
+            resp = session.get(url, timeout=TIMEOUT)
             resp.raise_for_status()
             return resp
         except Exception as exc:
@@ -73,7 +71,6 @@ def ensure_source_columns(conn: sqlite3.Connection) -> None:
           AND url LIKE 'https://arbetsdomstolen.se/%'
         """
     )
-    conn.commit()
 
 
 def parse_year_links(year: int) -> list[str]:
@@ -88,7 +85,8 @@ def parse_year_links(year: int) -> list[str]:
         href = a["href"].strip()
         if not href.startswith("http"):
             href = "https://lagen.nu" + href
-        links.add(href)
+        if href.startswith("https://lagen.nu/"):
+            links.add(href)
 
     return sorted(links)
 
@@ -137,46 +135,46 @@ def upsert_cases(conn: sqlite3.Connection, records: Iterable[CaseRecord]) -> tup
 
     for rec in records:
         cur.execute("SELECT id FROM domar WHERE malnummer = ?", (rec.malnummer,))
-        exists = cur.fetchone() is not None
-
-        cur.execute(
-            """
-            INSERT INTO domar (
-                malnummer, datum, titel, url, sammanfattning,
-                refererad, anonymiserad, source_name, source_ref
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(malnummer) DO UPDATE SET
-                datum = excluded.datum,
-                titel = COALESCE(NULLIF(domar.titel, ''), excluded.titel),
-                url = COALESCE(NULLIF(domar.url, ''), excluded.url),
-                sammanfattning = COALESCE(NULLIF(domar.sammanfattning, ''), excluded.sammanfattning),
-                refererad = COALESCE(domar.refererad, excluded.refererad),
-                source_name = excluded.source_name,
-                source_ref = excluded.source_ref
-            """,
-            (
-                rec.malnummer,
-                rec.datum,
-                rec.titel,
-                rec.url,
-                rec.sammanfattning,
-                rec.refererad,
-                rec.anonymiserad,
-                rec.source_name,
-                rec.source_ref,
-            ),
-        )
-
-        if exists:
-            updated += 1
+        if cur.fetchone():
+            cur.execute(
+                """
+                UPDATE domar SET
+                    titel = COALESCE(NULLIF(titel, ''), :titel),
+                    url = COALESCE(NULLIF(url, ''), :url),
+                    sammanfattning = COALESCE(NULLIF(sammanfattning, ''), :sammanfattning),
+                    refererad = COALESCE(refererad, :refererad),
+                    source_name = COALESCE(NULLIF(source_name, ''), :source_name),
+                    source_ref = COALESCE(NULLIF(source_ref, ''), :source_ref)
+                WHERE malnummer = :malnummer
+                  AND (source_name = 'lagen.nu' OR NULLIF(source_name, '') IS NULL)
+                  AND (url = :url OR NULLIF(url, '') IS NULL)
+                  AND (NULLIF(titel, '') IS NULL OR NULLIF(url, '') IS NULL
+                       OR (NULLIF(sammanfattning, '') IS NULL AND :sammanfattning != '')
+                       OR refererad IS NULL OR NULLIF(source_name, '') IS NULL
+                       OR NULLIF(source_ref, '') IS NULL)
+                """,
+                vars(rec),
+            )
+            updated += cur.rowcount
         else:
+            cur.execute(
+                """
+                INSERT INTO domar (
+                    malnummer, datum, titel, url, sammanfattning,
+                    refererad, anonymiserad, source_name, source_ref
+                ) VALUES (
+                    :malnummer, :datum, :titel, :url, :sammanfattning,
+                    :refererad, :anonymiserad, :source_name, :source_ref
+                )
+                """,
+                vars(rec),
+            )
             inserted += 1
 
-    conn.commit()
     return inserted, updated
 
 
-def run_import(start_year: int = 1993, end_year: int = 2010) -> None:
+def run_import(conn: sqlite3.Connection, start_year: int = 1993, end_year: int = 2010) -> None:
     print(f"Importerar AD-domar från lagen.nu ({start_year}-{end_year})")
 
     all_links: list[str] = []
@@ -208,22 +206,10 @@ def run_import(start_year: int = 1993, end_year: int = 2010) -> None:
 
     print(f"Parse OK: {len(records)}, fel: {failed}")
 
-    conn = sqlite3.connect(DB_PATH)
     ensure_source_columns(conn)
     inserted, updated = upsert_cases(conn, records)
 
-    # Final source tagging for existing remaining rows without source_name.
     cur = conn.cursor()
-    cur.execute(
-        """
-        UPDATE domar
-        SET source_name = 'okand',
-            source_ref = COALESCE(source_ref, url)
-        WHERE source_name IS NULL OR trim(source_name) = ''
-        """
-    )
-    conn.commit()
-
     print(f"Inserterade: {inserted}, uppdaterade: {updated}")
 
     cur.execute(
@@ -238,8 +224,7 @@ def run_import(start_year: int = 1993, end_year: int = 2010) -> None:
     for source, cnt in cur.fetchall():
         print(f"  {source}: {cnt}")
 
-    conn.close()
-
 
 if __name__ == "__main__":
-    run_import(1993, 2010)
+    with maintenance_copy() as conn:
+        run_import(conn)

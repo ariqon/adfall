@@ -1,6 +1,7 @@
 """Offline install and indexing checks. No writes to the working database."""
 
 import lzma
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -9,6 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
+from db_validation import REQUIRED_REFERENCES, validate_database
 from optimize_database import optimize_database, verify_indexes
 from prepare_database import ARCHIVE, prepare_database
 
@@ -20,7 +22,10 @@ class InstallationTests(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         cls.root = Path(temp.name)
         cls.db = cls.root / "AD test.db"
-        if not prepare_database(ARCHIVE, cls.db):
+        # A renamed copy of the bundled base must receive the supplement too.
+        copied = cls.root / "renamed.xz"
+        shutil.copyfile(ARCHIVE, copied)
+        if not prepare_database(copied, cls.db):
             raise AssertionError("Expected new snapshot")
 
     def test_installs_searchable_snapshot(self):
@@ -39,10 +44,89 @@ class InstallationTests(unittest.TestCase):
             self.assertIn("detail=full", schema["forarbeten_fts"])
 
     def test_existing_database_is_preserved_without_requiring_archive(self):
+        mtime = self.db.stat().st_mtime_ns
+        self.assertFalse(prepare_database(self.root / "missing.xz", self.db))
+        self.assertEqual(self.db.stat().st_mtime_ns, mtime)
+
+    def test_bad_existing_database_is_preserved_and_reported(self):
         existing = self.root / "original.db"
         existing.write_bytes(b"untouched")
-        self.assertFalse(prepare_database(self.root / "missing.xz", existing))
+        with self.assertRaisesRegex(ValueError, "ADFALL_DB_PATH"):
+            prepare_database(self.root / "missing.xz", existing)
         self.assertEqual(existing.read_bytes(), b"untouched")
+
+    def test_stale_database_requires_explicit_custom_mode(self):
+        stale = self.root / "stale.db"
+        shutil.copyfile(self.db, stale)
+        with closing(sqlite3.connect(stale)) as conn, conn:
+            conn.execute("UPDATE domar SET datum = '2025-12-30' WHERE datum >= '2026-01-01'")
+        mtime = stale.stat().st_mtime_ns
+        with patch.dict(os.environ, {"ADFALL_ALLOW_CUSTOM_DB": "0"}):
+            with self.assertRaisesRegex(ValueError, "2025-12-30"):
+                prepare_database(ARCHIVE, stale)
+        self.assertEqual(stale.stat().st_mtime_ns, mtime)
+        with patch.dict(os.environ, {"ADFALL_ALLOW_CUSTOM_DB": "1"}):
+            self.assertFalse(prepare_database(ARCHIVE, stale))
+
+    def test_readonly_validation_with_sqlite_rows(self):
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            self.assertEqual(validate_database(conn), {
+                "latest_case_date": "2026-12-04", "case_index": "full",
+            })
+            for case, sfs in REQUIRED_REFERENCES:
+                self.assertIsNotNone(conn.execute("""
+                    SELECT 1 FROM domar d JOIN domar_sfs s ON d.id = s.case_id
+                    WHERE d.malnummer = ? AND s.sfs = ?
+                """, (case, sfs)).fetchone())
+
+    @patch.dict(os.environ, {"ADFALL_ALLOW_CUSTOM_DB": "0"})
+    def test_missing_law_reference_is_detected(self):
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("""
+                DELETE FROM domar_sfs WHERE sfs = '2008:567'
+                AND case_id = (SELECT id FROM domar WHERE malnummer = 'AD 2020 nr 53')
+            """)
+            with self.assertRaisesRegex(ValueError, "domar_sfs"):
+                validate_database(conn)
+            with self.assertRaisesRegex(ValueError, "domar_sfs"):
+                verify_indexes(conn)
+            conn.rollback()
+
+    @patch.dict(os.environ, {"ADFALL_ALLOW_CUSTOM_DB": "0"})
+    def test_lost_2026_fulltext_is_detected(self):
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("UPDATE domar SET fulltext = NULL WHERE malnummer = 'AD 2026 nr 77'")
+            with self.assertRaisesRegex(ValueError, "Incomplete bundled"):
+                validate_database(conn)
+            conn.rollback()
+
+    @patch.dict(os.environ, {"ADFALL_ALLOW_CUSTOM_DB": "0"})
+    def test_incomplete_2026_metadata_is_detected(self):
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("UPDATE domar SET source_pdf_sha256 = NULL WHERE malnummer = 'AD 2026 nr 77'")
+            with self.assertRaisesRegex(ValueError, "2026 supplement"):
+                validate_database(conn)
+            conn.rollback()
+
+    @patch.dict(os.environ, {"ADFALL_ALLOW_CUSTOM_DB": "1"})
+    def test_custom_coverage_still_requires_indexes(self):
+        for table in ("domar_fts", "laws_fts", "forarbeten_fts", "domar_sfs", "document_index"):
+            with self.subTest(table=table), closing(sqlite3.connect(self.db)) as conn:
+                conn.execute("BEGIN")
+                conn.execute(f"DROP TABLE {table}")
+                with self.assertRaises((ValueError, sqlite3.Error)):
+                    validate_database(conn)
+                conn.rollback()
+
+    def test_corrupt_bundled_base_does_not_publish(self):
+        archive = self.root / "changed.xz"
+        archive.write_bytes(lzma.compress(b"changed"))
+        target = self.root / "changed.db"
+        with patch("prepare_database.ARCHIVE", archive):
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                prepare_database(archive, target)
+        self.assertFalse(target.exists())
 
     def test_missing_archive_does_not_publish(self):
         target = self.root / "absent.db"

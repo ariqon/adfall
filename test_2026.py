@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import mcp_server as server
+import adfall_queries as server
 from snapshot_2026 import SUPPLEMENT, load_cases
 
 

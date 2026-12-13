@@ -22,7 +22,9 @@ service-account*.json
 secrets.json
 .anthropic/
 .aws/
-arbetsdomstolen.db
-arbetsdomstolen.db-*
+*.db
+*.db-*
+*.sqlite-*
+*.sqlite3-*
 *.sqlite
 *.sqlite3

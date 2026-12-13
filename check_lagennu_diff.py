@@ -2,20 +2,19 @@
 """Diffar lokal AD-databas mot lagen.nu (dataset/dv?ad=YYYY)."""
 
 import argparse
+import os
 import re
 import sqlite3
 from collections import defaultdict
+from pathlib import Path
 
 import requests
-import urllib3
 from bs4 import BeautifulSoup
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-
-def fetch_remote_numbers(year: int, verify_tls: bool) -> set[int]:
+def fetch_remote_numbers(year: int) -> set[int]:
     url = f"https://lagen.nu/dataset/dv?ad={year}"
-    resp = requests.get(url, timeout=40, verify=verify_tls)
+    resp = requests.get(url, timeout=40)
     resp.raise_for_status()
     text = BeautifulSoup(resp.text, "html.parser").get_text("\n", strip=True)
     return {
@@ -26,7 +25,7 @@ def fetch_remote_numbers(year: int, verify_tls: bool) -> set[int]:
 
 
 def load_local_numbers(db_path: str, start_year: int, end_year: int) -> dict[int, set[int]]:
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(Path(db_path).expanduser().resolve().as_uri() + "?mode=ro", uri=True)
     cur = conn.cursor()
     cur.execute(
         """
@@ -53,13 +52,13 @@ def load_local_numbers(db_path: str, start_year: int, end_year: int) -> dict[int
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Diffa AD-data i lokal SQLite mot lagen.nu")
-    parser.add_argument("--db", default="arbetsdomstolen.db", help="Sökväg till SQLite-databas")
+    parser.add_argument("--db", default=os.environ.get("ADFALL_DB_PATH", "arbetsdomstolen.db"), help="Sökväg till SQLite-databas")
     parser.add_argument("--start", type=int, default=1993, help="Startår")
     parser.add_argument("--end", type=int, default=2023, help="Slutår")
     parser.add_argument(
         "--verify-tls",
         action="store_true",
-        help="Verifiera TLS-certifikat (default: av i denna miljö)",
+        help=argparse.SUPPRESS,  # Kept for older invocations. TLS is always verified.
     )
     parser.add_argument(
         "--show-lists",
@@ -78,7 +77,7 @@ def main() -> None:
 
     print("YEAR|REMOTE|LOCAL|MISSING|EXTRA")
     for year in range(args.start, args.end + 1):
-        remote = fetch_remote_numbers(year, verify_tls=args.verify_tls)
+        remote = fetch_remote_numbers(year)
         local = local_by_year.get(year, set())
 
         missing = sorted(remote - local)

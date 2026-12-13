@@ -1,85 +1,79 @@
 #!/usr/bin/env python3
-"""
-Extraherar text från alla PDF:er och sparar i databasen.
-"""
+"""Fyll endast tomma fulltexter från lokala, identifierade domar."""
 
-import sqlite3
-import pdfplumber
-import os
+import re
+from pathlib import Path
 
-DB_PATH = 'arbetsdomstolen.db'
-PDF_DIR = 'pdfs'
+from maintenance import maintenance_copy
 
-def extract_text_from_pdf(pdf_path):
-    """Extrahera all text från en PDF."""
-    try:
-        text_parts = []
-        with pdfplumber.open(pdf_path) as pdf:
-            for page in pdf.pages:
-                page_text = page.extract_text()
-                if page_text:
-                    text_parts.append(page_text)
-        return '\n\n'.join(text_parts)
-    except Exception as e:
-        print(f"    Fel: {e}")
-        return None
+PDF_DIR = Path("pdfs")
 
-def main():
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
 
-    # Hämta alla domar med PDF som inte har fulltext ännu
-    cursor.execute("""
-        SELECT id, malnummer, pdf_path
-        FROM domar
-        WHERE pdf_path IS NOT NULL
-        AND (fulltext IS NULL OR fulltext = '')
+def pdf_path_for(malnummer):
+    if not re.fullmatch(r"AD \d{4} nr \d+", malnummer):
+        raise ValueError("Ogiltigt AD-nummer")
+    return PDF_DIR / (malnummer.replace(" ", "_") + ".pdf")
+
+
+def verified_pages(pdf, malnummer, expected_pages=None):
+    """Reject partial scans, title mismatches and unexpected page counts."""
+    if not pdf.pages or (expected_pages is not None and len(pdf.pages) != expected_pages):
+        raise ValueError("Fel sidantal")
+    pages = []
+    for page in pdf.pages:
+        text = page.extract_text()
+        if not text or not text.strip():
+            raise ValueError("Sida utan text")
+        pages.append(text)
+    header = " ".join(pages[0].split())[:300]
+    _, year, _, number = malnummer.split()
+    ref = rf"\b(?:AD {year} nr {number}|(?:Dom|Beslut) nr {number}/(?:{year}|{year[2:]}))\b"
+    if "ARBETSDOMSTOLEN" not in header.upper() or not re.search(ref, header, re.I):
+        raise ValueError("Fel AD-nummer på första sidan")
+    return "\n\n".join(pages)
+
+
+def extract_text_from_pdf(path, malnummer, expected_pages=None):
+    import pdfplumber
+
+    with path.open("rb") as stream:
+        if stream.read(5) != b"%PDF-":
+            raise ValueError("Ogiltig PDF")
+        stream.seek(0)
+        with pdfplumber.open(stream) as pdf:
+            return verified_pages(pdf, malnummer, expected_pages)
+
+
+def extract_missing(conn):
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(domar)")}
+    count = "source_pages" if "source_pages" in columns else "NULL"
+    cases = conn.execute(f"""
+        SELECT id, malnummer, pdf_path, {count} FROM domar
+        WHERE pdf_path IS NOT NULL AND pdf_path != ''
+          AND (fulltext IS NULL OR fulltext = '')
+          AND substr(malnummer, 4, 4) BETWEEN '2011' AND '2025'
+          AND source_name = 'arbetsdomstolen.se'
         ORDER BY datum DESC
-    """)
-    cases = cursor.fetchall()
+    """).fetchall()
 
-    total = len(cases)
-    print(f"Extraherar text från {total} PDF:er...")
-    print("-" * 60)
-
-    success_count = 0
-    total_chars = 0
-
-    for i, (case_id, malnummer, pdf_path) in enumerate(cases, 1):
-        print(f"[{i}/{total}] {malnummer}...", end=" ", flush=True)
-
-        if not os.path.exists(pdf_path):
-            print("Fil saknas")
+    added = 0
+    for case_id, name, stored_path, expected_pages in cases:
+        path = pdf_path_for(name)
+        if path != Path(stored_path) or path.is_symlink() or PDF_DIR.is_symlink():
+            print(f"{name} har oväntad PDF-sökväg, hoppar över")
             continue
+        try:
+            text = extract_text_from_pdf(path, name, expected_pages)
+        except (OSError, ValueError) as exc:
+            print(f"{name} hoppades över. {exc}")
+            continue
+        added += conn.execute("""
+            UPDATE domar SET fulltext = ? WHERE id = ? AND (fulltext IS NULL OR fulltext = '')
+        """, (text, case_id)).rowcount
+    return added
 
-        text = extract_text_from_pdf(pdf_path)
 
-        if text:
-            cursor.execute("UPDATE domar SET fulltext = ? WHERE id = ?", (text, case_id))
-            conn.commit()
-            chars = len(text)
-            total_chars += chars
-            success_count += 1
-            print(f"OK ({chars:,} tecken)")
-        else:
-            print("Kunde inte extrahera text")
-
-    conn.close()
-
-    print("-" * 60)
-    print(f"Klart! {success_count}/{total} PDF:er extraherade.")
-    print(f"Totalt {total_chars:,} tecken ({total_chars/1000000:.1f} MB text)")
-
-    # Statistik
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) FROM domar WHERE fulltext IS NOT NULL AND fulltext != ''")
-    with_text = cursor.fetchone()[0]
-    cursor.execute("SELECT SUM(LENGTH(fulltext)) FROM domar WHERE fulltext IS NOT NULL")
-    total_size = cursor.fetchone()[0] or 0
-    conn.close()
-
-    print(f"\nI databasen: {with_text} domar med fulltext ({total_size/1000000:.1f} MB)")
-
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    with maintenance_copy() as conn:
+        added = extract_missing(conn)
+    print(f"Lade till {added} kontrollerade fulltexter i arbetskopian.")

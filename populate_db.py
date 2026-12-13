@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Fyller arbetsdomstolen.db med domar från 2025."""
+"""Fyller arbetskopian med domar från 2025."""
 
-import sqlite3
+from maintenance import insert_cases, maintenance_copy
 
 # Alla domar från 2025
 domar = [
@@ -111,32 +111,12 @@ domar = [
     ("AD 2025 nr 104", "2025-12-30", "Domen refereras inte", "/sv/meddelade-domar/arkiverade-domar/2025/2025-12-30-ad-2025-nr-104/", False, False),
 ]
 
-conn = sqlite3.connect('arbetsdomstolen.db')
-cursor = conn.cursor()
 
-base_url = "https://arbetsdomstolen.se"
+def main():
+    with maintenance_copy() as conn:
+        added = insert_cases(conn, domar)
+    print(f"Lade till {added} domar i arbetskopian.")
 
-for malnummer, datum, titel, url, refererad, anonymiserad in domar:
-    full_url = base_url + url
-    cursor.execute('''
-        INSERT OR REPLACE INTO domar (malnummer, datum, titel, url, refererad, anonymiserad)
-        VALUES (?, ?, ?, ?, ?, ?)
-    ''', (malnummer, datum, titel, full_url, refererad, anonymiserad))
 
-conn.commit()
-print(f"Lade till {len(domar)} domar i databasen.")
-
-# Visa statistik
-cursor.execute("SELECT COUNT(*) FROM domar")
-total = cursor.fetchone()[0]
-cursor.execute("SELECT COUNT(*) FROM domar WHERE refererad = 1")
-refererade = cursor.fetchone()[0]
-cursor.execute("SELECT COUNT(*) FROM domar WHERE anonymiserad = 1")
-anonymiserade = cursor.fetchone()[0]
-
-print(f"\nStatistik:")
-print(f"  Totalt antal domar: {total}")
-print(f"  Refererade domar: {refererade}")
-print(f"  Anonymiserade domar: {anonymiserade}")
-
-conn.close()
+if __name__ == "__main__":
+    main()

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Lägger till domar från 2020-2024 i databasen."""
 
-import sqlite3
+from maintenance import insert_cases, maintenance_copy
 
-base_url = "https://arbetsdomstolen.se"
 
 # 2024 domar
 domar_2024 = [
@@ -407,39 +406,12 @@ domar_2020 = [
 # Kombinera alla domar
 all_domar = domar_2024 + domar_2023 + domar_2022 + domar_2021 + domar_2020
 
-conn = sqlite3.connect('arbetsdomstolen.db')
-cursor = conn.cursor()
 
-added = 0
-for malnummer, datum, titel, url, refererad, anonymiserad in all_domar:
-    full_url = base_url + url
-    try:
-        cursor.execute('''
-            INSERT OR REPLACE INTO domar (malnummer, datum, titel, url, refererad, anonymiserad)
-            VALUES (?, ?, ?, ?, ?, ?)
-        ''', (malnummer, datum, titel, full_url, refererad, anonymiserad))
-        added += 1
-    except Exception as e:
-        print(f"Fel vid {malnummer}: {e}")
+def main():
+    with maintenance_copy() as conn:
+        added = insert_cases(conn, all_domar)
+    print(f"Lade till {added} domar i arbetskopian.")
 
-conn.commit()
 
-# Statistik
-print(f"Lade till {added} domar i databasen.")
-
-cursor.execute("SELECT COUNT(*) FROM domar")
-total = cursor.fetchone()[0]
-cursor.execute("SELECT COUNT(*) FROM domar WHERE refererad = 1")
-refererade = cursor.fetchone()[0]
-
-# Per år
-for year in [2020, 2021, 2022, 2023, 2024, 2025]:
-    cursor.execute(f"SELECT COUNT(*) FROM domar WHERE malnummer LIKE 'AD {year}%'")
-    count = cursor.fetchone()[0]
-    cursor.execute(f"SELECT COUNT(*) FROM domar WHERE malnummer LIKE 'AD {year}%' AND refererad = 1")
-    ref = cursor.fetchone()[0]
-    print(f"  {year}: {count} domar ({ref} refererade)")
-
-print(f"\nTotalt: {total} domar ({refererade} refererade)")
-
-conn.close()
+if __name__ == "__main__":
+    main()

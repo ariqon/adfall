@@ -1,42 +1,51 @@
 #!/usr/bin/env python3
-"""
-Hämtar sammanfattningar och PDF:er för alla refererade domar från Arbetsdomstolen.
-"""
+"""Hämta enbart saknade detaljer för äldre avgöranden från Arbetsdomstolen."""
 
-import sqlite3
-import requests
-from bs4 import BeautifulSoup
 import os
-import time
 import re
+import tempfile
+import time
+from pathlib import Path
 from urllib.parse import urljoin
 
-DB_PATH = 'arbetsdomstolen.db'
-PDF_DIR = 'pdfs'
-BASE_URL = 'https://arbetsdomstolen.se'
+from extract_pdf_text import PDF_DIR, extract_text_from_pdf, pdf_path_for
+from maintenance import fill_missing_details, maintenance_copy
 
-def get_cases_to_fetch():
-    """Hämta alla refererade domar som behöver uppdateras."""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    # Hämta alla refererade domar som inte har PDF ännu
-    cursor.execute("""
-        SELECT id, malnummer, url
-        FROM domar
-        WHERE refererad = 1
-        AND url IS NOT NULL
-        AND (pdf_path IS NULL OR pdf_path = '')
+BASE_URL = "https://arbetsdomstolen.se"
+
+
+def matches_case_url(url, name):
+    match = re.fullmatch(r"AD (\d{4}) nr (\d+)", name)
+    if not match:
+        return False
+    year, number = match.groups()
+    path = rf"/sv/meddelade-domar/(?:arkiverade-domar/)?{year}/{year}-\d{{2}}-\d{{2}}-ad-{year}-nr-{number}/?"
+    return url.startswith(BASE_URL + "/") and bool(re.fullmatch(path, url[len(BASE_URL):], re.I))
+
+
+def get_cases_to_fetch(conn):
+    # The 2026 supplement has its own verification and redaction pipeline.
+    rows = conn.execute("""
+        SELECT malnummer, url FROM domar
+        WHERE refererad = 1 AND url LIKE 'https://arbetsdomstolen.se/%'
+          AND source_name = 'arbetsdomstolen.se'
+          AND substr(malnummer, 4, 4) BETWEEN '2011' AND '2025'
+          AND (fulltext IS NULL OR fulltext = '')
+          AND (pdf_path IS NULL OR pdf_path = '')
         ORDER BY datum DESC
     """)
-    cases = cursor.fetchall()
-    conn.close()
-    return cases
+    return [(name, url) for name, url in rows if matches_case_url(url, name)]
+
 
 def fetch_case_details(url):
-    """Hämta detaljer från en dom-sida."""
+    import requests
+    from bs4 import BeautifulSoup
+
     try:
         response = requests.get(url, timeout=30)
         response.raise_for_status()
+        if response.url.rstrip('/') != url.rstrip('/'):
+            return None
         soup = BeautifulSoup(response.text, 'html.parser')
 
         details = {
@@ -99,128 +108,55 @@ def fetch_case_details(url):
                     details['rattsfragor'] = next_elem.get_text(strip=True)
                     break
 
-        # Försök hitta mer innehåll via article eller main content
-        article = soup.find('article') or soup.find('main') or soup.find('div', class_=re.compile(r'content', re.I))
-        if article:
-            # Extrahera all text om vi inte hittat sammanfattning
-            if not details['sammanfattning']:
-                paragraphs = article.find_all('p')
-                if paragraphs:
-                    # Ta de första paragraferna som sammanfattning
-                    text_parts = [p.get_text(strip=True) for p in paragraphs[:5]]
-                    details['sammanfattning'] = ' '.join(text_parts)
-
         return details
 
-    except Exception as e:
+    except requests.RequestException as e:
         print(f"  Fel vid hämtning av {url}: {e}")
         return None
 
-def download_pdf(pdf_url, malnummer):
-    """Ladda ner PDF och returnera filsökvägen."""
+
+def download_pdf(pdf_url, name):
+    import requests
+
+    if not pdf_url.startswith(BASE_URL + "/") or PDF_DIR.is_symlink():
+        return None
+    path = pdf_path_for(name)
+    if path.is_symlink():
+        return None
     try:
-        # Skapa filnamn från målnummer
-        safe_name = re.sub(r'[^\w\-]', '_', malnummer)
-        filename = f"{safe_name}.pdf"
-        filepath = os.path.join(PDF_DIR, filename)
-
-        # Hoppa över om filen redan finns
-        if os.path.exists(filepath):
-            return filepath
-
-        response = requests.get(pdf_url, timeout=60)
-        response.raise_for_status()
-
-        with open(filepath, 'wb') as f:
-            f.write(response.content)
-
-        return filepath
-
-    except Exception as e:
-        print(f"  Fel vid nedladdning av PDF: {e}")
+        if path.exists():
+            extract_text_from_pdf(path, name)
+        else:
+            PDF_DIR.mkdir(exist_ok=True)
+            response = requests.get(pdf_url, timeout=60)
+            response.raise_for_status()
+            if not response.url.startswith(BASE_URL + "/"):
+                return None
+            with tempfile.TemporaryDirectory(dir=PDF_DIR) as tmp:
+                staged = Path(tmp) / path.name
+                staged.write_bytes(response.content)
+                extract_text_from_pdf(staged, name)
+                staged.chmod(0o600)
+                os.link(staged, path)
+        return str(path)
+    except (OSError, ValueError, requests.RequestException) as exc:
+        print(f"{name} hoppades över. {exc}")
         return None
 
-def update_case(case_id, details, pdf_path):
-    """Uppdatera databasen med hämtade detaljer."""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
 
-    cursor.execute("""
-        UPDATE domar SET
-            sammanfattning = COALESCE(?, sammanfattning),
-            parter = COALESCE(?, parter),
-            lagrum = COALESCE(?, lagrum),
-            rattsfragor = COALESCE(?, rattsfragor),
-            domslut = COALESCE(?, domslut),
-            pdf_path = ?
-        WHERE id = ?
-    """, (
-        details.get('sammanfattning'),
-        details.get('parter'),
-        details.get('lagrum'),
-        details.get('rattsfragor'),
-        details.get('domslut'),
-        pdf_path,
-        case_id
-    ))
-
-    conn.commit()
-    conn.close()
-
-def main():
-    # Skapa PDF-mapp om den inte finns
-    os.makedirs(PDF_DIR, exist_ok=True)
-
-    cases = get_cases_to_fetch()
-    total = len(cases)
-
-    print(f"Hämtar detaljer och PDF:er för {total} refererade domar...")
-    print("-" * 60)
-
-    success_count = 0
-    pdf_count = 0
-
-    for i, (case_id, malnummer, url) in enumerate(cases, 1):
-        print(f"[{i}/{total}] {malnummer}...", end=" ", flush=True)
-
-        # Hämta sidans detaljer
+def fetch_missing_cases(conn):
+    updated = 0
+    for name, url in get_cases_to_fetch(conn):
         details = fetch_case_details(url)
-
         if details:
-            pdf_path = None
-
-            # Ladda ner PDF om länk hittades
-            if details.get('pdf_url'):
-                pdf_path = download_pdf(details['pdf_url'], malnummer)
-                if pdf_path:
-                    pdf_count += 1
-                    print(f"PDF ✓", end=" ")
-
-            # Uppdatera databasen
-            update_case(case_id, details, pdf_path)
-            success_count += 1
-            print("OK")
-        else:
-            print("FEL")
-
-        # Lite paus för att inte överbelasta servern
+            if details.get("pdf_url"):
+                details["pdf_path"] = download_pdf(details["pdf_url"], name)
+            updated += fill_missing_details(conn, name, details)
         time.sleep(0.3)
+    return updated
 
-    print("-" * 60)
-    print(f"Klart! {success_count}/{total} domar uppdaterade, {pdf_count} PDF:er nedladdade.")
 
-    # Statistik
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) FROM domar WHERE pdf_path IS NOT NULL")
-    total_pdfs = cursor.fetchone()[0]
-    cursor.execute("SELECT COUNT(*) FROM domar WHERE sammanfattning IS NOT NULL")
-    total_summaries = cursor.fetchone()[0]
-    conn.close()
-
-    print(f"\nTotalt i databasen:")
-    print(f"  - {total_pdfs} domar med PDF")
-    print(f"  - {total_summaries} domar med sammanfattning")
-
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    with maintenance_copy() as conn:
+        updated = fetch_missing_cases(conn)
+    print(f"Kompletterade {updated} domar i arbetskopian.")

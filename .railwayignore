@@ -10,3 +10,9 @@
 !arbetsdomstolen.db.xz
 !snapshot_2026.py
 !ad_2026.json.xz
+!adfall_queries.py
+!db_validation.py
+!document_pages.py
+!response_limits.py
+!runtime_support.py
+!server_config.py

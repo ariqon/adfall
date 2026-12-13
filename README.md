@@ -14,7 +14,7 @@ bedömning.
 
 ## Snabbstart
 
-**Version 0.3.0 innehåller AD-avgöranden till och med 4 december 2026.**
+**Version 0.3.1 innehåller AD-avgöranden till och med 4 december 2026.**
 Av de 77 posterna från 2026 har 41 fulltext. De andra 36 har uppgifter och
 källänk. Lagar och förarbeten är historiska ögonblicksbilder.
 
@@ -26,26 +26,40 @@ Kör följande i en ny kopia med uv, Python 3.12 och SQLite med FTS5.
 git clone --depth 1 https://github.com/ariqon/adfall.git
 cd adfall
 uv sync --frozen --python 3.12
+export ADFALL_DB_PATH="$PWD/adfall-0.3.1.sqlite"
 uv run --frozen python prepare_database.py
-uv run --frozen python -m unittest -v
-uv run --frozen python mcp_server.py
+uv run --frozen python -S -B ci_offline.py
 ```
 
 Förberedelsen packar upp basen, kontrollerar 2026-tillägget, bygger index och
 verifierar innehållet innan den nya filen tas i bruk. En befintlig fil lämnas orörd.
-Använd en ny sökväg för att uppgradera en tidigare installation. Kör i samma
-terminal eller ange samma miljövariabel för din MCP-klient.
+En gammal, tom eller skadad fil ger ett tydligt fel. För att uppgradera från
+0.3.0 behövs nya index. Behåll den gamla filen och välj ett nytt filnamn som
+ovan. Använd samma absoluta sökväg i klienten. Enbart omindexering med
+`optimize_database.py` tillför inga nya avgöranden.
+
+### Testa utan att starta servern
+
+`python -S -B ci_offline.py` bygger en tillfällig databas och kör kontroller av
+sökningar, sidindelning, innehåll, import, samtidig belastning och avbrott.
+Python 3.11 eller senare med SQLite FTS5 räcker. Kontrollerna kräver varken
+serverpaket, nätverksanslutning eller API-nycklar. GitHub Actions kör samma
+kommando vid push och pull request.
+
+### Integration och lokal start
+
+Kör bara nästa steg när servern ska laddas. Integrationstesterna i
+`test_server.py` använder en lokal ASGI-klient och en ny app per livscykel.
+Det sista kommandot startar servern via stdio.
 
 ~~~bash
-export ADFALL_DB_PATH="$PWD/adfall-0.3.0.sqlite"
-uv run --frozen python prepare_database.py
-uv run --frozen python -m unittest -v
+uv run --frozen python -m unittest -v test_server
 uv run --frozen python mcp_server.py
 ~~~
 
-Enbart omindexering med `optimize_database.py` tillför inga nya avgöranden.
-
-Testerna för datainnehåll använder den medföljande versionen som facit.
+För ett eget arkiv med andra antal och datum krävs ett medvetet val av
+`ADFALL_ALLOW_CUSTOM_DB=1`. Schema, sökindex, laghänvisningar och
+dokumentindex kontrolleras även då. `database_stats` anger faktisk täckning.
 
 För stdio, byt ut /absolut/sökväg/adfall mot din faktiska katalog.
 
@@ -54,6 +68,7 @@ För stdio, byt ut /absolut/sökväg/adfall mot din faktiska katalog.
   "mcpServers": {
     "adfall": {
       "command": "uv",
+      "env": {"ADFALL_DB_PATH": "/absolut/sökväg/adfall/adfall-0.3.1.sqlite"},
       "args": ["--directory", "/absolut/sökväg/adfall", "run", "--frozen", "python", "mcp_server.py"]
     }
   }
@@ -70,7 +85,9 @@ HOST=127.0.0.1 ADFALL_TRANSPORT=streamable-http uv run --frozen python mcp_serve
 
 | Del | Beskrivning |
 | --- | --- |
-| `mcp_server.py` | Read-only MCP-server med tools, resources och prompt. |
+| `mcp_server.py` | Transport, registrering av läsverktyg, resurser och svarsinstruktion. |
+| `adfall_queries.py`, `document_pages.py`, `response_limits.py` | Sökningar, textläsning och sidindelning. |
+| `db_validation.py`, `runtime_support.py` | Arkivkontroller, belastningsgränser och loggning. |
 | `arbetsdomstolen.db.xz` | Komprimerad bas från 1993 till 2025. |
 | `ad_2026.json.xz` | Komprimerade kompletteringar för 2026. `snapshot_2026.py` verifierar kontrollsumma och källor innan import. |
 | `arbetsdomstolen.db` | Lokal okomprimerad databas, git-ignorerad. |
@@ -112,6 +129,7 @@ innehålla personuppgifter. Kontrollera citat och sidnummer i originalet.
 - `get_law`
 - `get_forarbeten_for_law`
 - `search_forarbeten`
+- `get_forarbete`
 
 ### Resources
 
@@ -150,8 +168,9 @@ faktiska omständigheter och avslutas med:
   `total_chars` avser det valda avsnittet. `get_law` stöder också `offset`.
 - `find_cases_by_law(law_reference="LAS", limit=50, offset=0)` söker i registrerade
   lagrum. Offset räknar här poster. LAS och 1982:80 ger samma träffar.
-  Indexet tar hänsyn till mellanrum i SFS-nummer och sju uttryckliga lagnamn,
-  däribland anställningsskyddslagen och medbestämmandelagen. Sök även i fritext
+  Indexet tar hänsyn till mellanrum i SFS-nummer och utskrivna lagnamn,
+  inklusive diskrimineringslagen (DiskL) och föräldraledighetslagen (FLL).
+  En laghänvisning innebär inte att lagtexten ingår i arkivet. Sök även i fritext
   eftersom många poster saknar lagrum.
 - `text_status` anger fulltext, summary eller metadata. `date_warning` anger kända
   osäkra datum. Hämta exakta uppgifter och `answer_table` via `get_ad_case`.
@@ -161,6 +180,31 @@ faktiska omständigheter och avslutas med:
 - Fritextsökning i avgöranden och förarbeten rangordnar filtrerade träffar
   med BM25 innan den tar fram utdrag för den valda sidan. Sökindex för samtliga
   tre samlingar lagrar ordpositioner. Indexen byggs under installationen.
+
+### Stora svar och samtidig användning
+
+Listor visar högst 50 poster. Finns `next_result_offset` på sista posten,
+ange dess värde som `offset` med i övrigt samma fråga. En sida kan bli
+kortare än valt antal även om fler träffar finns. Fritextfrågor får innehålla
+högst 512 tecken och 32 sökord.
+
+`get_forarbeten_for_law("1974:371", include_fulltext=True)` ger början av
+varje text på resultatsidan. Använd `get_forarbete(doc_id, offset=next_offset)`
+för att fortsätta i ett enskilt dokument. För resursläsning finns ett färdigkodat
+`resource_uri` på varje träff, till exempel
+`adfall://forarbete/prop%2F1986%2F87%3A100`. Förarbeten och lagar har
+ett index över bytepositioner var 8 192:a tecken. En sida nära slutet kan
+därför läsas utan att hela texten hämtas till Python.
+
+Beräknad storleksgräns för verktygsresultat är 128 KiB inklusive både
+text och strukturerade data i den låsta SDK-versionen. Transportens egna
+huvuden och inramning tillkommer. Läs alltid fortsättningsfälten. Ett
+verktyg kan ge en kortare textsida än `fulltext_chars` anger.
+
+Upp till fyra sökningar eller resursläsningar körs samtidigt per process.
+Kötiden är högst två sekunder och varje arbete har en tidsbudget på tio
+sekunder. SQLite kontrollerar avbrott löpande. En pågående intern SQLite-
+operation kan behöva avslutas innan arbetstråden är ledig igen.
 
 ## Railway-deploy
 
@@ -173,7 +217,8 @@ railway domain
 ```
 
 Railway använder `Dockerfile` och `railway.toml`. Railways kontroll sker via
-`/ready` som verifierar schema och provsökning i tre index. HTTP 503 betyder att
+`/ready` som verifierar schema, datatäckning, tre sökindex, SFS-kopplingar
+och indexet för sidindelning. HTTP 503 betyder att
 tjänsten inte är redo. `/health` visar bara att processen lever. Båda är publika.
 `database_stats` visar version, indexläge och faktiskt datumintervall. En grön
 kontroll innebär inte att materialet är aktuellt.
@@ -205,6 +250,13 @@ Skicka sedan nyckeln från klienten:
 Authorization: Bearer <ADFALL_API_KEY>
 ```
 
+HTTP-svar får `X-Request-ID`. Följ samma ID i `http_start`, `tool_start`,
+`tool_run`, `tool_done` eller `tool_stop` och `http_end`. Diagnostiken
+visar kötid, körtid, storlek, felklass och om servern skickade sista delen.
+Den bekräftar inte att klienten läste svaret. Frågor, dokumenttexter och
+nycklar ingår inte i dessa loggar. För extern ASGI-värd används
+`uvicorn mcp_server:create_app --factory --no-access-log`.
+
 För lugnare Railway-loggar dämpas MCP-bibliotekets interna info-loggar till
 `WARNING` som standard. Sätt `ADFALL_MCP_LOG_LEVEL=INFO` vid felsökning.
 
@@ -212,30 +264,42 @@ För lugnare Railway-loggar dämpas MCP-bibliotekets interna info-loggar till
 
 Bygg om sökindex för en befintlig databas efter säkerhetskopiering.
 Behåll basarkivet för 1993 till 2025 separat. Att skriva över det med en färdig
-0.3.0-databas skulle ge en dubbelimport av 2026.
+0.3.1-databas skulle ge en dubbelimport av 2026.
 
 ```bash
 uv run --frozen python optimize_database.py
 ```
 
-Importera äldre AD-domar från lagen.nu:
+Alla äldre skrivande importskript kräver `--output` med ett nytt filnamn.
+Källan väljs med `--source` eller `ADFALL_DB_PATH` och öppnas skrivskyddat.
+Skripten gör en separat arbetskopia, bevarar tidigare fulltexter och bygger
+om index vid ändringar i en indexerad databas. Granska resultatet innan
+kopian används. Återanvänd aldrig en arbetskopia som baskällan i repot.
+
+Webbimport och PDF-extraktion kräver extra paket som hålls utanför servern.
 
 ```bash
-python3 import_lagennu_1993_2010.py
+uv pip install -r requirements-maintenance.txt
+```
+
+Importera äldre AD-domar från lagen.nu.
+
+```bash
+.venv/bin/python import_lagennu_1993_2010.py --output aldre.sqlite
 ```
 
 Kontrollera diff mot lagen.nu:
 
 ```bash
-./check_lagennu_diff.py --start 1993 --end 2023
-./check_lagennu_diff.py --show-lists
+.venv/bin/python check_lagennu_diff.py --start 1993 --end 2023
+.venv/bin/python check_lagennu_diff.py --show-lists
 ```
 
 Importera lagar och förarbeten:
 
 ```bash
-python3 import_laws_forarbeten.py
-python3 backfill_forarbeten_from_riksdagen.py
+.venv/bin/python import_laws_forarbeten.py --output lagar.sqlite
+.venv/bin/python backfill_forarbeten_from_riksdagen.py --source lagar.sqlite --output kompletterad.sqlite
 ```
 
 Övriga import- och kompletteringsskript:

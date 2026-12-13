@@ -4,17 +4,14 @@
 import re
 import sqlite3
 import time
-from collections import defaultdict
 from typing import Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
 import requests
-import urllib3
 from bs4 import BeautifulSoup
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+from maintenance import maintenance_copy
 
-DB_PATH = "arbetsdomstolen.db"
 BASE_LAGNU = "https://lagen.nu"
 BASE_RDK = "https://data.riksdagen.se"
 TIMEOUT = 40
@@ -39,7 +36,7 @@ def get(url: str, retries: int = 3) -> requests.Response:
     last = None
     for attempt in range(1, retries + 1):
         try:
-            r = session.get(url, timeout=TIMEOUT, verify=False)
+            r = session.get(url, timeout=TIMEOUT)
             r.raise_for_status()
             return r
         except Exception as exc:
@@ -96,6 +93,9 @@ def fetch_prop_from_riksdagen(rm: str, number: int) -> Optional[Tuple[str, str, 
     html_url = (target.get("dokument_url_html") or "").strip()
     text_url = (target.get("dokument_url_text") or "").strip()
 
+    # The API also returns old HTTP links. Request the same document over TLS.
+    text_url = text_url.replace("http://data.riksdagen.se/", BASE_RDK + "/", 1)
+    html_url = html_url.replace("http://data.riksdagen.se/", BASE_RDK + "/", 1)
     if html_url.startswith("//"):
         html_url = "https:" + html_url
     elif html_url and html_url.startswith("/"):
@@ -107,7 +107,7 @@ def fetch_prop_from_riksdagen(rm: str, number: int) -> Optional[Tuple[str, str, 
         text_url = BASE_RDK + text_url
 
     fulltext = ""
-    if text_url:
+    if text_url.startswith(BASE_RDK + "/"):
         fulltext = get(text_url).text
 
     return title, html_url, fulltext
@@ -118,14 +118,7 @@ def upsert_forarbete(conn: sqlite3.Connection, doc_id: str, title: str, url: str
         """
         INSERT INTO forarbeten (doc_id, doc_type, title, url, fulltext, source_name, source_ref, updated_at)
         VALUES (?, 'prop', ?, ?, ?, 'riksdagen.se', ?, CURRENT_TIMESTAMP)
-        ON CONFLICT(doc_id) DO UPDATE SET
-            doc_type='prop',
-            title=excluded.title,
-            url=excluded.url,
-            fulltext=excluded.fulltext,
-            source_name='riksdagen.se',
-            source_ref=excluded.source_ref,
-            updated_at=CURRENT_TIMESTAMP
+        ON CONFLICT(doc_id) DO NOTHING
         """,
         (doc_id, title or doc_id, url or source_ref, fulltext or "", source_ref),
     )
@@ -142,9 +135,7 @@ def ensure_law_link(conn: sqlite3.Connection, sfs: str, doc_id: str) -> None:
     )
 
 
-def main() -> None:
-    conn = sqlite3.connect(DB_PATH)
-
+def run_import(conn: sqlite3.Connection) -> None:
     refs_by_law = extract_law_refs()
     all_refs = set().union(*refs_by_law.values())
     existing = load_existing_doc_ids(conn)
@@ -174,6 +165,9 @@ def main() -> None:
                 continue
 
             title, html_url, fulltext = found
+            if not fulltext.strip():
+                unresolved.append((doc_id, "missing_text"))
+                continue
             source_ref = html_url or f"{BASE_RDK}/dokumentlista/?doktyp=prop&rm={rm}&nummer={number}&utformat=json"
             upsert_forarbete(conn, doc_id, title, html_url, fulltext, source_ref)
 
@@ -183,14 +177,11 @@ def main() -> None:
                     ensure_law_link(conn, sfs, doc_id)
 
             inserted += 1
-        except Exception as exc:
+        except requests.RequestException as exc:
             unresolved.append((doc_id, exc.__class__.__name__))
 
         if idx % 5 == 0 or idx == len(missing):
-            conn.commit()
             print(f"  behandlade {idx}/{len(missing)}")
-
-    conn.commit()
 
     cur = conn.cursor()
     cur.execute("SELECT COUNT(*) FROM forarbeten")
@@ -206,8 +197,7 @@ def main() -> None:
     for doc_id, reason in unresolved[:30]:
         print(f"    - {doc_id}: {reason}")
 
-    conn.close()
-
 
 if __name__ == "__main__":
-    main()
+    with maintenance_copy() as conn:
+        run_import(conn)

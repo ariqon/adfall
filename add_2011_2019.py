@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Lägger till domar från 2011-2019 i databasen."""
 
-import sqlite3
+from maintenance import insert_cases, maintenance_copy
 
-base_url = "https://arbetsdomstolen.se"
 
 def is_refererad(titel):
     """Kontrollera om domen är refererad baserat på titeln."""
@@ -648,42 +647,12 @@ for nr in range(1, 96):
     url = f"/sv/meddelade-domar/arkiverade-domar/2011/{datum}-{malnummer.lower().replace(' ', '-')}/"
     all_domar.append((malnummer, datum, titel, url, refererad, False))
 
-# Spara till databasen
-conn = sqlite3.connect('arbetsdomstolen.db')
-cursor = conn.cursor()
 
-added = 0
-for malnummer, datum, titel, url, refererad, anonymiserad in all_domar:
-    full_url = base_url + url
-    try:
-        cursor.execute('''
-            INSERT OR REPLACE INTO domar (malnummer, datum, titel, url, refererad, anonymiserad)
-            VALUES (?, ?, ?, ?, ?, ?)
-        ''', (malnummer, datum, titel, full_url, refererad, anonymiserad))
-        added += 1
-    except Exception as e:
-        print(f"Fel vid {malnummer}: {e}")
+def main():
+    with maintenance_copy() as conn:
+        added = insert_cases(conn, all_domar)
+    print(f"Lade till {added} domar i arbetskopian.")
 
-conn.commit()
 
-# Statistik
-print(f"Lade till {added} domar i databasen.")
-
-cursor.execute("SELECT COUNT(*) FROM domar")
-total = cursor.fetchone()[0]
-cursor.execute("SELECT COUNT(*) FROM domar WHERE refererad = 1")
-refererade = cursor.fetchone()[0]
-
-# Per år
-print("\nPer år:")
-for year in range(2011, 2026):
-    cursor.execute(f"SELECT COUNT(*) FROM domar WHERE malnummer LIKE 'AD {year}%'")
-    count = cursor.fetchone()[0]
-    cursor.execute(f"SELECT COUNT(*) FROM domar WHERE malnummer LIKE 'AD {year}%' AND refererad = 1")
-    ref = cursor.fetchone()[0]
-    if count > 0:
-        print(f"  {year}: {count} domar ({ref} refererade)")
-
-print(f"\nTotalt: {total} domar ({refererade} refererade)")
-
-conn.close()
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,4 @@
+# Optional, only for network-based maintenance and PDF extraction.
+beautifulsoup4>=4.12,<5
+pdfplumber>=0.11,<1
+requests>=2.32,<3

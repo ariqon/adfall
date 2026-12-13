@@ -9,6 +9,9 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from db_validation import LAW_ALIASES
+from document_pages import build_document_index
+
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("ADFALL_DB_PATH", ROOT / "arbetsdomstolen.db")).expanduser()
@@ -33,29 +36,31 @@ def verify_indexes(conn: sqlite3.Connection) -> None:
     """rank=1 compares each external-content index to the actual text."""
     for table in ("domar_fts", "laws_fts", "forarbeten_fts"):
         conn.execute(f"INSERT INTO {table}({table}, rank) VALUES('integrity-check', 1)")
+    actual = {tuple(row) for row in conn.execute("SELECT sfs, case_id FROM domar_sfs")}
+    if actual != set(_law_references(conn)):
+        raise ValueError("domar_sfs is inconsistent with lagrum")
+
+
+def _law_references(conn: sqlite3.Connection):
+    """Derive references from lagrum only. Keep explicit SFS numbers authoritative."""
+    names = "|".join(re.escape(name) for name in LAW_ALIASES)
+    pattern = re.compile(rf"\b(?:{names})\b(?!\s*\(\d{{4}}\s*:\s*\d+\))")
+    for case_id, wording in conn.execute("SELECT id, lagrum FROM domar WHERE lagrum IS NOT NULL"):
+        text = " ".join(wording.casefold().split())
+        refs = {f"{y}:{n}" for y, n in re.findall(r"\b(\d{4})\s*:\s*(\d+)\b", text)}
+        refs.update(LAW_ALIASES[name] for name in pattern.findall(text))
+        for ref in sorted(refs):
+            yield ref, case_id
 
 
 def _index_law_references(conn: sqlite3.Connection) -> None:
     """Index explicit references from lagrum only. Preserve the source wording."""
-    names = {
-        "1982:80": r"anställningsskyddslagen|lagen om anställningsskydd",
-        "1976:580": r"medbestämmandelagen|lagen om medbestämmande i arbetslivet",
-        "1974:371": r"arbetstvistlagen|lagen om rättegången i arbetstvister",
-        "1994:260": r"lagen om offentlig anställning",
-        "1977:480": r"semesterlagen",
-        "1982:673": r"arbetstidslagen",
-        "1977:1160": r"arbetsmiljölagen",
-    }
     conn.execute("DROP TABLE IF EXISTS domar_sfs")
     conn.execute("""CREATE TABLE domar_sfs (
         sfs TEXT NOT NULL, case_id INTEGER NOT NULL,
         PRIMARY KEY (sfs, case_id)
     ) WITHOUT ROWID""")
-    for case_id, wording in conn.execute("SELECT id, lagrum FROM domar WHERE lagrum IS NOT NULL"):
-        text = " ".join(wording.lower().split())
-        refs = {f"{y}:{n}" for y, n in re.findall(r"\b(\d{4})\s*:\s*(\d+)\b", text)}
-        refs.update(sfs for sfs, pattern in names.items() if re.search(rf"\b(?:{pattern})\b", text))
-        conn.executemany("INSERT INTO domar_sfs VALUES(?, ?)", [(ref, case_id) for ref in sorted(refs)])
+    conn.executemany("INSERT INTO domar_sfs VALUES(?, ?)", _law_references(conn))
 
 
 def optimize_database(path: Path) -> None:
@@ -81,6 +86,9 @@ def optimize_database(path: Path) -> None:
 
             CREATE INDEX IF NOT EXISTS idx_domar_anonymiserad_datum
                 ON domar(anonymiserad, datum DESC, malnummer DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_domar_with_text
+                ON domar(datum) WHERE fulltext IS NOT NULL AND fulltext != '';
 
             CREATE INDEX IF NOT EXISTS idx_forarbeten_doc_type
                 ON forarbeten(doc_type);
@@ -134,6 +142,7 @@ def optimize_database(path: Path) -> None:
             """
         )
         _index_law_references(conn)
+        build_document_index(conn)
         verify_indexes(conn)
 
 

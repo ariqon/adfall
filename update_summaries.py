@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Uppdaterar databasen med sammanfattningar för refererade domar."""
 
-import sqlite3
+from maintenance import fill_missing_details, maintenance_copy
 
 # Sammanfattningar för refererade domar
 summaries = {
@@ -154,40 +154,12 @@ summaries = {
     },
 }
 
-conn = sqlite3.connect('arbetsdomstolen.db')
-cursor = conn.cursor()
 
-updated = 0
-for malnummer, data in summaries.items():
-    cursor.execute('''
-        UPDATE domar
-        SET parter = ?,
-            sammanfattning = ?,
-            lagrum = ?,
-            rattsfragor = ?,
-            domslut = ?
-        WHERE malnummer = ?
-    ''', (
-        data.get('parter', ''),
-        data.get('sammanfattning', ''),
-        data.get('lagrum', ''),
-        data.get('rattsfragor', ''),
-        data.get('domslut', ''),
-        malnummer
-    ))
-    if cursor.rowcount > 0:
-        updated += 1
+def main():
+    with maintenance_copy() as conn:
+        updated = sum(fill_missing_details(conn, name, data) for name, data in summaries.items())
+    print(f"Kompletterade {updated} domar i arbetskopian.")
 
-conn.commit()
-print(f"Uppdaterade {updated} domar med sammanfattningar.")
 
-# Visa en exempeldom
-cursor.execute("SELECT * FROM domar WHERE refererad = 1 LIMIT 1")
-row = cursor.fetchone()
-cols = [d[0] for d in cursor.description]
-print("\nExempel på refererad dom:")
-for col, val in zip(cols, row):
-    if val:
-        print(f"  {col}: {val[:100]}..." if isinstance(val, str) and len(val) > 100 else f"  {col}: {val}")
-
-conn.close()
+if __name__ == "__main__":
+    main()
