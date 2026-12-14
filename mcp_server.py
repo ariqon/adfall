@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 import sqlite3
@@ -52,7 +53,11 @@ def _csv_env(name: str, default: list[str]) -> list[str]:
 
 
 def _api_key() -> str | None:
-    return os.environ.get("ADFALL_API_KEY")
+    return os.environ.get("ADFALL_API_KEY", "").strip() or None
+
+
+def _missing_railway_key() -> bool:
+    return "RAILWAY_ENVIRONMENT_ID" in os.environ and not _api_key()
 
 
 class ApiKeyMiddleware:
@@ -62,12 +67,18 @@ class ApiKeyMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope.get("path") in {"/health", "/ready"}:
+        if scope["type"] != "http" or scope.get("path") == "/health":
             await self.app(scope, receive, send)
             return
 
+        # A misconfigured release must fail Railway's readiness check too.
+        if _missing_railway_key():
+            response = JSONResponse({"ok": False}, status_code=503)
+            await response(scope, receive, send)
+            return
+
         expected = _api_key()
-        if not expected:
+        if not expected or scope.get("path") == "/ready":
             await self.app(scope, receive, send)
             return
 
@@ -76,10 +87,10 @@ class ApiKeyMiddleware:
             for key, value in scope.get("headers", [])
         }
         authorization = headers.get("authorization", "")
-        bearer = authorization.removeprefix("Bearer ").strip()
-        provided = bearer or headers.get("x-api-key", "")
+        scheme, _, value = authorization.partition(" ")
+        provided = value.strip() if scheme.lower() == "bearer" else headers.get("x-api-key", "")
 
-        if provided != expected:
+        if not hmac.compare_digest(provided.encode(), expected.encode()):
             response = JSONResponse({"error": "Unauthorized"}, status_code=401)
             await response(scope, receive, send)
             return
@@ -236,6 +247,8 @@ def main() -> None:
     if transport in {"streamable-http", "sse"}:
         import uvicorn
 
+        if _missing_railway_key():
+            raise SystemExit("ADFALL_API_KEY is required for HTTP on Railway.")
         if not _api_key():
             print("WARNING: ADFALL_API_KEY is not set; remote MCP endpoint is public.", file=sys.stderr)
         uvicorn.run(

@@ -6,7 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from itertools import count
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import tomllib
@@ -32,6 +32,19 @@ def check(base, wait):
 
     ids = count(1)
     headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+    # CI holds no archive secret. Production must reject direct access.
+    if base == "https://adfall-mcp-production.up.railway.app":
+        payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).encode()
+        try:
+            with urlopen(Request(base + "/mcp", payload, headers), timeout=10):
+                raise RuntimeError("The production archive accepted an anonymous MCP request")
+        except HTTPError as exc:
+            with exc:
+                if exc.code != 401 or json.load(exc).get("error") != "Unauthorized":
+                    raise
+        print(f"Adfall {release} ready, direct anonymous MCP access denied.")
+        return
 
     def rpc(method, params, *, notify=False):
         body = {"jsonrpc": "2.0", "method": method, "params": params}

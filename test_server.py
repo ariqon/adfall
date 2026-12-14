@@ -69,6 +69,34 @@ class HTTPTests(unittest.TestCase):
             for headers in [{"authorization": "Bearer test-key"}, {"x-api-key": "test-key"}]:
                 self.assertEqual(self.post("tools/list", {}, headers).status_code, 200)
 
+    def test_railway_requires_key_even_if_env_is_empty(self):
+        for key in (None, "", "   "):
+            with self.subTest(key=key), patch.dict(os.environ, {"RAILWAY_ENVIRONMENT_ID": "test"}):
+                if key is None:
+                    os.environ.pop("ADFALL_API_KEY", None)
+                else:
+                    os.environ["ADFALL_API_KEY"] = key
+                self.assertEqual(self.client.get("/health").status_code, 200)
+                self.assertEqual(self.client.get("/ready").status_code, 503)
+                self.assertEqual(self.client.get(server._mcp_path()).status_code, 503)
+                self.assertEqual(self.post("tools/list", {}).status_code, 503)
+                with patch.dict(os.environ, {"ADFALL_TRANSPORT": "streamable-http"}):
+                    with self.assertRaisesRegex(SystemExit, "ADFALL_API_KEY"):
+                        server.main()
+
+    def test_railway_accepts_portal_and_denies_anonymous_calls(self):
+        with patch.dict(os.environ, {"RAILWAY_ENVIRONMENT_ID": "test", "ADFALL_API_KEY": "test-key"}):
+            self.assertEqual(self.client.get("/ready").status_code, 200)
+            self.assertEqual(self.client.get(server._mcp_path()).status_code, 401)
+            params = {"name": "database_stats", "arguments": {}}
+            for h in [{}, {"x-api-key": "invalid"}, {"authorization": "test-key"},
+                      {"authorization": "Bearer invalid"}]:
+                self.assertEqual(self.post("tools/call", params, h).status_code, 401)
+            for h in [{"x-api-key": "test-key"}, {"authorization": "Bearer test-key"}]:
+                r = self.post("tools/call", params, h)
+                self.assertEqual(r.status_code, 200)
+                self.assertIn(server.RELEASE, r.text)
+
     def test_initialize_and_schema(self):
         intro = self.rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
                                         "clientInfo": {"name": "tests", "version": "1"}})

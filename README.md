@@ -212,10 +212,14 @@ operation kan behöva avslutas innan arbetstråden är ledig igen.
 
 Servern kan köras live med Streamable HTTP på `/mcp`.
 
-Efter driftsättning kan `python3 check_deployment.py https://DIN-RAILWAY-DOMAIN`
-kontrollera versionsnummer, alla nio verktyg, sidindelning och samtidiga
-anrop. Provet förutsätter publik åtkomst och det medföljande arkivet.
-För den publika Adfall-tjänsten kör GitHub Actions detta prov vid push
+Användare ansluter via `https://mcp.humainacademy.se/adfall/mcp` med ett eget konto.
+Portalen skickar sökvillkoren till arkivet i Amsterdam (EU). Railway lagrar
+tekniska loggar i USA.
+
+Lokalt kan `python3 check_deployment.py http://127.0.0.1:8000` kontrollera
+alla nio verktyg, sidindelning och samtidiga anrop mot det medföljande arkivet.
+För produktionsarkivet kontrollerar samma skript att rätt version är redo
+och att anrop utan nyckel nekas med HTTP 401. GitHub Actions kör detta prov vid push
 till `main` endast om det senaste commitmeddelandet innehåller `[verify-live]`.
 Jobbet väntar upp till fem minuter på versionen i `pyproject.toml`.
 Det ändrar inga inställningar och startar ingen driftsättning.
@@ -247,18 +251,10 @@ Ange `ADFALL_ALLOWED_HOSTS` med nya värdnamn vid domänbyte och
 `ADFALL_ALLOWED_ORIGINS` för betrodda ursprung om klienten skickar Origin.
 Flera värden separeras med kommatecken. Behåll befintliga namn vid migrering.
 
-Som standard startar servern även utan API-nyckel, vilket gör `/mcp` publik. För
-privat endpoint, sätt `ADFALL_API_KEY` i Railway:
-
-```bash
-railway variable set ADFALL_API_KEY="$(openssl rand -hex 32)"
-```
-
-Skicka sedan nyckeln från klienten:
-
-```text
-Authorization: Bearer <ADFALL_API_KEY>
-```
+På Railway måste portalen och arkivet ha samma hemliga `ADFALL_API_KEY`.
+Portalen skickar nyckeln i `X-API-Key`. Lämna aldrig ut den till slutanvändare
+eller AI-klienter. Om nyckeln saknas eller är tom vägrar HTTP-servern starta
+på Railway. Lokalt fungerar stdio och isolerade HTTP-tester utan nyckel.
 
 HTTP-svar får `X-Request-ID`. Följ samma ID i `http_start`, `tool_start`,
 `tool_run`, `tool_done` eller `tool_stop` och `http_end`. Diagnostiken
