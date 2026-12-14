@@ -84,14 +84,20 @@ def online(interface, wait):
     for method, token in [("GET", None), ("POST", None), ("POST", "invalid-test-value")]:
         headers, body = get(SERVER, 401, method=method, token=token)
         assert META in headers["www-authenticate"] and "search_ad_cases" not in body
-    for url, text in [(interface["websiteURL"], "Humain Academy AB"),
-                      (interface["privacyPolicyURL"], "Adfall"),
-                      (interface["termsOfServiceURL"], "Arbetsrätt"),
-                      (interface["supportURL"], "mailto:"),
-                      (ORIGIN + "/adfall/konto", "Skicka min inloggningslänk")]:
-        assert text in get(url)[1], url
-    print("Live URLs, PKCE, CIMD, account registration form and invalid/absent tokens OK.")
-    print("Complete the personal sign-in and tool checks separately before switching off direct access.")
+    for url, expected in [
+        (interface["websiteURL"], ["Humain Academy AB"]),
+        (interface["privacyPolicyURL"], ["Adfall", "Amsterdam (EU)", "Railway lagrar driftloggar i USA"]),
+        (interface["termsOfServiceURL"], ["Arbetsrätt"]),
+        (interface["supportURL"], ["mailto:"]),
+        (ORIGIN + "/adfall/konto", ["Skapa konto och skicka länk", "Amsterdam (EU)"]),
+        (ORIGIN + "/adfall/dokumentation", ["Amsterdam (EU)", "Railway lagrar tekniska loggar"]),
+        (ORIGIN + "/adfall/dokumentation/en", ["Amsterdam (EU)", "Railway stores technical logs"]),
+    ]:
+        page = get(url)[1]
+        for text in expected:
+            assert text in page, (url, text)
+    print("Portal pages, EU archive, PKCE, CIMD, account registration and invalid/absent tokens OK.")
+    print("Test personal sign-in and authenticated tool calls separately.")
 
 
 if __name__ == "__main__":
