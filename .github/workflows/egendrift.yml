@@ -1,0 +1,33 @@
+name: Testa egen drift
+on:
+  push:
+    branches: [humain-egendrift]
+permissions:
+  contents: read
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker compose config --quiet
+      - run: docker compose up --build --wait --wait-timeout 180
+      - name: Kontrollera båda tjänsterna och MCP-verktygen
+        run: |
+          set -eu
+          for port in 8000 8100; do
+            curl -fsS --max-time 10 "http://127.0.0.1:$port/health"
+            curl -fsS --max-time 30 "http://127.0.0.1:$port/mcp" \
+              -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+              -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' > /tmp/tools
+            if [ "$port" = 8000 ]; then
+              grep -q 'search_ad_cases' /tmp/tools
+            else
+              grep -q 'afs_hamta_paragraf' /tmp/tools
+              grep -q 'afs_sok' /tmp/tools
+            fi
+          done
+      - if: always()
+        run: docker compose down

@@ -1,0 +1,7 @@
+node_modules/
+av*.json*
+av-underlag/
+*.sqlite*
+.env*
+*.log
+.DS_Store

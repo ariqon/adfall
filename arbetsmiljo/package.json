@@ -1,0 +1,25 @@
+{
+  "name": "humain-arbetsmiljo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.11 <25" },
+  "scripts": {
+    "build": "node scripts/av-hamta.mjs && node scripts/av-bygg.mjs && node --import tsx scripts/av-lagra.ts && node --import tsx scripts/av-prov.ts",
+    "start": "node --import tsx src/start.ts",
+    "stdio": "node --import tsx src/start.ts --stdio",
+    "test": "node --import tsx scripts/test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.5.0",
+    "tsx": "4.23.15",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "unpdf": "3.1.0"
+  }
+}

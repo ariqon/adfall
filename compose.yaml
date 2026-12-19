@@ -1,0 +1,26 @@
+services:
+  arbetsratt:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8000"
+      ADFALL_TRANSPORT: streamable-http
+      ADFALL_ALLOWED_HOSTS: "127.0.0.1:8000,localhost:8000"
+      ADFALL_ALLOWED_ORIGINS: "http://127.0.0.1:8000,http://localhost:8000"
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready', timeout=4).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  arbetsmiljo:
+    build:
+      context: ./arbetsmiljo
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8100:8100"

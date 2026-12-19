@@ -1,3 +1,40 @@
+# Kör humAIn Arbetsrätt och Arbetsmiljö på din egen dator
+
+[Ladda ner båda servrarna som ZIP](https://github.com/ariqon/adfall/archive/refs/heads/humain-egendrift.zip) · [Se koden på GitHub](https://github.com/ariqon/adfall/tree/humain-egendrift)
+
+Du får två fristående MCP-servrar för lokala sökningar. Webbportalen, användarkontona och administrationen ingår inte. Du behöver Docker med Compose v2 och en AI-klient som kan nå lokala MCP-servrar.
+
+## Kom igång
+
+Packa upp ZIP-filen. Öppna en terminal i mappen med `compose.yaml` och kör följande.
+
+```sh
+docker compose up --build -d
+docker compose ps
+```
+
+Bygget kräver internet och kan ta flera minuter. Arbetsrätt bygger sin databas från det medföljande arkivet. Arbetsmiljö hämtar material från Arbetsmiljöverket och bygger ett lokalt sökindex.
+
+Lägg till en eller båda adresserna i din AI-klient. Välj **Streamable HTTP** och skapa en anslutning per tjänst.
+
+| Tjänst | MCP-adress | Kontrollera att servern svarar |
+| --- | --- | --- |
+| Arbetsrätt | `http://127.0.0.1:8000/mcp` | [Status för Arbetsrätt](http://127.0.0.1:8000/health) |
+| Arbetsmiljö | `http://127.0.0.1:8100/mcp` | [Status för Arbetsmiljö](http://127.0.0.1:8100/health) |
+
+**Endast för lokal användning.** Båda servrarna körs utan inloggning. Behåll portarna bundna till `127.0.0.1` och exponera dem inte på internet. En molnbaserad AI-tjänst kan normalt inte nå dessa adresser. Din AI-klient kan fortfarande skicka chattinnehåll till sin leverantör.
+
+## Uppdatera eller stoppa
+
+Innehållet uppdateras inte automatiskt. För nya AD-avgöranden behöver du en nyare arkivversion. För att hämta arbetsmiljökällorna på nytt kör du följande.
+
+```sh
+docker compose build --no-cache arbetsmiljo
+docker compose up -d arbetsmiljo
+```
+
+Stoppa båda med `docker compose down`. Se [Arbetsmiljös egen guide](arbetsmiljo/README.md) för Node.js och stdio. Nedan följer dokumentationen för Arbetsrätt.
+
 # adfall
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)

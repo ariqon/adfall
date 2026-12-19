@@ -1,0 +1,31 @@
+{
+  "indexversion": "afs-v1-2026-12-12",
+  "lydelse_per": "2026-12-12",
+  "regelversion": 1,
+  "index_sha256": "e7cbc7224bcd377fb4f7664806da276efc4bc255123411b92a56a2ca56979bad",
+  "dokument": [
+    {
+      "afs": "AFS 2023:1",
+      "url": "https://www.av.se/globalassets/filer/publikationer/foreskrifter/systematiskt-arbetsmiljoarbete-grundlaggande-skyldigheter-for-dig-med-arbetsgivaransvar-afs2023-1.pdf",
+      "webb": "https://www.av.se/arbetsmiljoarbete-och-inspektioner/publikationer/foreskrifter/afs-20231/",
+      "hamtad": "2026-12-12",
+      "sha256": "acf59e24d54e4315e82cb987b41deae42b7a03b62fae29516ae40a66d23541f3",
+      "bytes": 241108,
+      "sidor": 18,
+      "ikraft": "2025-01-01",
+      "andringar": "Inga ändringsföreskrifter eller rättelser listade i författningshistoriken 2026-12-12"
+    },
+    {
+      "afs": "AFS 2023:2",
+      "url": "https://www.av.se/globalassets/filer/publikationer/foreskrifter/planering-och-organisering-av-arbetsmiljoarbete-grundlaggande-skyldigheter-for-dig-med-arbetsgivaransvar-afs2023-2.pdf",
+      "webb": "https://www.av.se/arbetsmiljoarbete-och-inspektioner/publikationer/foreskrifter/afs-20232/",
+      "hamtad": "2026-12-12",
+      "sha256": "ec8a54ff09c436ffa5e6fe913c43e8c540f856b5a53b8e2737628d18214066c3",
+      "bytes": 530297,
+      "sidor": 73,
+      "ikraft": "2025-01-01",
+      "andringar": "Inga ändringsföreskrifter eller rättelser listade i författningshistoriken 2026-12-12"
+    }
+  ],
+  "blockerade": []
+}
